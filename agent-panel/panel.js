@@ -9,7 +9,6 @@ import { call, onPanels } from './host.js';
 import { executeJ } from './exec.js';
 import { observation as buildObservation } from './lib/observe.js';
 
-const MAX_STEPS = 18;
 const SETTLE_MS = 220;
 
 const DEFAULTS = {
@@ -247,6 +246,17 @@ function accountsLine() {
   );
 }
 
+/** Deck settings, so the agent knows whether scrolling one panel moves them all. */
+function settingsLine(settings) {
+  if (!settings) return '';
+  const on = (v) => (v ? 'on' : 'off');
+  return (
+    `SETTINGS: sync_scroll=${on(settings.syncScroll)} auto_login=${on(settings.autoLogin)} ` +
+    `auto_rebet=${on(settings.autoRebet)} direct_bet=${on(settings.directBet)} ` +
+    `min_stake=${settings.minStake} max_stake=${settings.maxStake}`
+  );
+}
+
 async function observe(panelId, full = true) {
   if (!panelId) throw new Error('No panel is selected.');
   const out = await executeJ('inspect_page', { full }, panelId);
@@ -264,6 +274,8 @@ async function observe(panelId, full = true) {
   if (full) {
     await ensureAccounts();
     head += `${accountsLine()}\n`;
+    const settings = await call('settings').catch(() => null);
+    if (settings) head += `${settingsLine(settings)}\n`;
   }
 
   return head + panelListText() + '\n\n' + result.text;
@@ -325,6 +337,22 @@ async function riskOf(name, args) {
 async function executeAction(action) {
   const { name, args = {} } = action;
   const requested = Number(args.panelId) || state.panelId;
+
+  // Skills live on the server; load the body or a reference on demand.
+  if (name === 'use_skill' || name === 'read_skill') {
+    const card = addToolCard(name, args);
+    try {
+      const out = await api('/api/skill', {
+        method: 'POST',
+        body: { name: args.name, file: name === 'read_skill' ? args.file || '' : '' },
+      });
+      card.done(name === 'use_skill' ? 'loaded' : out.file);
+      return { ok: true, ...out };
+    } catch (err) {
+      card.fail(err.message);
+      return { ok: false, error: err.message };
+    }
+  }
 
   // Reads that return an observation instead of touching the page.
   if (name === 'read_panel') {
@@ -462,7 +490,9 @@ async function runTask(message, fresh = false) {
     }
     state.conversationId = reply.conversationId || state.conversationId;
 
-    for (let step = 0; step < MAX_STEPS; step++) {
+    // No step cap: the run ends when the model finishes, you stop it, or the
+    // server sees the same action three times in a row.
+    for (;;) {
       if (state.stop) break;
       if (reply.text) addMsg('assistant', reply.text);
       if (reply.notice) addMsg('note', reply.notice);

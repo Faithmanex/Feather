@@ -760,6 +760,14 @@ std::string SportlyWorkspace::HandleAgentCommand(const std::string& cmd, const s
     };
 
     if (cmd == "accounts") return BuildAccountsJson();
+    if (cmd == "settings") return BuildSettingsJson();
+
+    if (cmd == "set_setting") {
+        // Reuse the deck's own handler so the agent and the top strip cannot
+        // drift apart. It also persists the value and re-applies panel rules.
+        HandleCommand("set_setting", argsJson, false);
+        return BuildSettingsJson();
+    }
     if (cmd == "open_all") { OpenAllAccounts(); return "{\"ok\":true}"; }
     if (cmd == "toggle_agent") { ToggleAgentPanel(); return "{\"ok\":true}"; }
 
