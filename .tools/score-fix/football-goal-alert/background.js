@@ -1,0 +1,311 @@
+/* ============================================================================
+ * FC Goal Alert - background service worker
+ * Relays a detected bet365 or Betano goal to every football.com tab, shows a desktop
+ * notification, and brings the football.com tab to the front so the operator
+ * can confirm. It never places a bet itself.
+ * ==========================================================================*/
+"use strict";
+
+const FOOTBALL_MATCHES = ["https://www.football.com/*", "https://football.com/*"];
+const BETANO_MATCHES = [
+  "https://*.betano.ng/*",
+  "https://betano.ng/*",
+  "https://*.betano.com/*",
+  "https://betano.com/*"
+];
+const LIVE_MATCHES = [...FOOTBALL_MATCHES, "https://*.bet365.com/*", ...BETANO_MATCHES];
+
+// Multi-game tabs: every game opens in its own tab. A signal is delivered ONLY
+// to the tab whose game name matches the signal's fixture. No fallback: if no
+// open tab matches the fixture, the signal is dropped.
+const NAME_STOP = new Set(["vs", "v", "fc", "cf", "afc", "sc", "ac", "club", "the", "and", "limited", "ltd", "inc", "sa", "cd", "ca", "de", "do", "da", "of"]);
+const _norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+const _tokens = (s) => _norm(s).split(" ").filter((t) => t.length > 1 && !NAME_STOP.has(t));
+function _grams(s) {
+  const x = " " + _norm(s).replace(/ /g, "") + " ";
+  const g = new Set();
+  for (let i = 0; i + 3 <= x.length; i++) g.add(x.slice(i, i + 3));
+  return g;
+}
+function _dice(a, b) {
+  const A = _grams(a), B = _grams(b);
+  if (!A.size || !B.size) return 0;
+  let hit = 0;
+  for (const g of A) if (B.has(g)) hit++;
+  return (2 * hit) / (A.size + B.size);
+}
+// Name similarity that tolerates different spellings/suffixes of the same club
+// but still separates completely different fixtures.
+function _tokenSim(a, b) {
+  const A = _norm(a), B = _norm(b);
+  if (!A || !B) return 0;
+  if (A === B) return 1;
+  if (A.length >= 4 && B.length >= 4 && (A.startsWith(B) || B.startsWith(A))) return 0.9;
+  // Only a genuinely similar spelling counts; unrelated names must score 0.
+  const d = A.length >= 4 && B.length >= 4 ? _dice(A, B) : 0;
+  return d >= 0.55 ? d : 0;
+}
+function _teamSim(a, b) {
+  const A = _tokens(a), B = _tokens(b);
+  if (!A.length || !B.length) return _tokenSim(a, b);
+  let total = 0;
+  for (const ta of A) {
+    let best = 0;
+    for (const tb of B) {
+      const s = ta === tb ? 1 : _tokenSim(ta, tb);
+      if (s > best) best = s;
+    }
+    total += best;
+  }
+  return total / A.length;
+}
+function fixtureNameTokens(payload) {
+  const h = payload && payload.home ? String(payload.home).trim() : "";
+  const a = payload && payload.away ? String(payload.away).trim() : "";
+  if (h && a) return [h, a];
+  const m = payload && payload.match ? String(payload.match).trim() : "";
+  if (!m) return [];
+  const parts = m.split(/\s+(?:vs\.?|v\.?|[-–—])\s+/i);
+  return parts.length >= 2 ? [parts[0], parts.slice(1).join(" ")] : [];
+}
+function _urlTeams(u) {
+  try {
+    const path = decodeURIComponent(new URL(String(u || "")).pathname);
+    const m = path.match(/\/([^/]+)_vs_([^/]+)(?:\/|$)/i);
+    if (!m) return [];
+    return [m[1].replace(/_/g, " "), m[2].replace(/_/g, " ")];
+  } catch (e) { return []; }
+}
+function pickFixtureTabs(list, payload) {
+  const sig = fixtureNameTokens(payload);
+  if (sig.length < 2) return [];
+  const matches = [];
+  for (const t of (list || [])) {
+    const teams = _urlTeams(t.url);
+    let score;
+    if (teams.length === 2) {
+      const same = (_teamSim(sig[0], teams[0]) + _teamSim(sig[1], teams[1])) / 2;
+      const swapped = (_teamSim(sig[0], teams[1]) + _teamSim(sig[1], teams[0])) / 2;
+      score = Math.max(same, swapped);
+      if (score <= 0) {
+        let text = String(t.title || "");
+        try { text += " " + decodeURIComponent(String(t.url || "")); } catch (e) { text += " " + String(t.url || ""); }
+        score = (_teamSim(sig[0], text) + _teamSim(sig[1], text)) / 2;
+      }
+    } else {
+      let text = String(t.title || "");
+      try { text += " " + decodeURIComponent(String(t.url || "")); } catch (e) { text += " " + String(t.url || ""); }
+      score = (_teamSim(sig[0], text) + _teamSim(sig[1], text)) / 2;
+    }
+    if (score > 0.05) matches.push({ tab: t, score });
+  }
+  matches.sort((a, b) => b.score - a.score);
+  return matches.map((m) => m.tab);
+}
+function pickFixtureTab(list, payload) {
+  const tabs = pickFixtureTabs(list, payload);
+  return tabs[0] || null;
+}
+function pickFootballTab(list, payload) {
+  return pickFixtureTab(list, payload);
+}
+
+// Keep the working tabs "live": clear Chrome's auto-discard flag so it can never
+// freeze/discard the live feeds or the football.com panel while they're in the
+// background. (Timer throttling is disabled by the launcher's Chrome flags.)
+function keepTabsLive() {
+  try {
+    chrome.tabs.query({ url: LIVE_MATCHES }, (tabs) => {
+      for (const t of (tabs || [])) {
+        try { chrome.tabs.update(t.id, { autoDiscardable: false }); } catch (e) {}
+      }
+    });
+  } catch (e) {}
+}
+chrome.tabs.onUpdated.addListener((id, info) => { if (info && info.status === "complete") keepTabsLive(); });
+chrome.tabs.onCreated.addListener(keepTabsLive);
+chrome.runtime.onStartup.addListener(keepTabsLive);
+keepTabsLive();
+
+// Periodically drop the target site's HTTP cache so a long-running SPA can't
+// accumulate a bloated disk cache. CacheStorage (service-worker caches) is left
+// alone: wiping it mid-load stalls PWA-backed sites. Cookies/localStorage are
+// NOT touched, so the session stays logged in. Note: never clear at the top
+// level — the MV3 service worker wakes on tab updates, so a startup clear would
+// nuke the cache of the very page that is loading.
+const CACHE_ORIGINS = [
+  "https://www.football.com",
+  "https://football.com",
+  "https://www.bet365.com",
+  "https://bet365.com",
+  "https://www.betano.ng",
+  "https://betano.ng",
+  "https://www.betano.com",
+  "https://betano.com"
+];
+function clearSiteCache(callback) {
+  try {
+    chrome.browsingData.remove(
+      { origins: CACHE_ORIGINS },
+      { cache: true },
+      () => {
+        if (chrome.runtime.lastError) {}
+        if (typeof callback === "function") callback();
+      }
+    );
+  } catch (e) {
+    if (typeof callback === "function") callback();
+  }
+}
+chrome.alarms.create("fga-cache-clear", { periodInMinutes: 15 });
+chrome.alarms.onAlarm.addListener((a) => { if (a && a.name === "fga-cache-clear") clearSiteCache(); });
+
+function relayGoal(payload) {
+  chrome.tabs.query({ url: FOOTBALL_MATCHES }, (tabs) => {
+    const targets = pickFixtureTabs(tabs || [], payload);
+    if (!targets.length) {
+      return;
+    }
+    for (const target of targets) {
+      try { chrome.tabs.sendMessage(target.id, { type: "GOAL_ALERT", ...payload }); } catch (e) {}
+    }
+    // Bring the best matching tab to the front so the operator is ready.
+    try {
+      const target = targets[0];
+      chrome.tabs.update(target.id, { active: true });
+      if (target.windowId != null) chrome.windows.update(target.windowId, { focused: true });
+    } catch (e) {}
+  });
+}
+
+function describe(payload) {
+  const s = payload && payload.score ? payload.score : "";
+  const m = payload && payload.match ? payload.match : "live match";
+  return `${m}${s ? "  " + s : ""}`.trim();
+}
+
+// Clock-only relay: no notification, no tab focus — just keep football.com's
+// clock comparison fresh.
+function relayClock(payload) {
+  chrome.tabs.query({ url: FOOTBALL_MATCHES }, (tabs) => {
+    const targets = pickFixtureTabs(tabs || [], payload);
+    for (const target of targets) {
+      try { chrome.tabs.sendMessage(target.id, { type: "CLOCK_ALERT", ...payload }); } catch (e) {}
+    }
+  });
+}
+
+function relayOddsLock(payload) {
+  chrome.tabs.query({ url: FOOTBALL_MATCHES }, (tabs) => {
+    const targets = pickFixtureTabs(tabs || [], payload);
+    for (const target of targets) {
+      try { chrome.tabs.sendMessage(target.id, { type: "ODDS_LOCK_ALERT", ...payload }); } catch (e) {}
+      if (payload && payload.confirm) {
+        try {
+          chrome.tabs.update(target.id, { active: true });
+          if (target.windowId != null) chrome.windows.update(target.windowId, { focused: true });
+        } catch (e) {}
+      }
+    }
+  });
+}
+
+// Dummy keep-alive relay: keeps communication pipe and service worker warm
+// without triggering alerts, tab focus, or bet placement ("GO").
+function relayDummy(payload) {
+  chrome.tabs.query({ url: FOOTBALL_MATCHES }, (tabs) => {
+    const list = tabs || [];
+    for (const t of list) {
+      try {
+        chrome.tabs.sendMessage(t.id, { type: "DUMMY_ALERT", dummy: true, ...payload });
+      } catch (e) {}
+    }
+  });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "BETANO_DUMMY" || msg.type === "DUMMY_PING") {
+    const payload = {
+      source: msg.source || "betano-keepalive",
+      match: msg.match || "",
+      home: msg.home || "",
+      away: msg.away || "",
+      dummy: true,
+      at: Date.now(),
+    };
+    relayDummy(payload);
+    sendResponse({ ok: true, relayed: true, dummy: true });
+    return true;
+  }
+  if (msg.type === "BETANO_ODDS_LOCK") {
+    const payload = {
+      source: msg.source || "betano-odds-lock",
+      match: msg.match || "",
+      home: msg.home || "",
+      away: msg.away || "",
+      confirm: !!msg.confirm,
+      at: Date.now(),
+    };
+    relayOddsLock(payload);
+    sendResponse({ ok: true, relayed: true });
+    return true;
+  }
+  if (msg.type === "BET365_CLOCK" || msg.type === "BETANO_CLOCK") {
+    relayClock({
+      match: msg.match || "",
+      home: msg.home || "",
+      away: msg.away || "",
+      timer: msg.timer || "",
+      sec: msg.sec,
+      source: msg.source || (msg.type === "BETANO_CLOCK" ? "betano" : "bet365"),
+      at: Date.now(),
+    });
+    sendResponse({ ok: true, relayed: true });
+    return true;
+  }
+  if (msg.type === "BET365_GOAL" || msg.type === "BETANO_GOAL" || msg.type === "TEST_GOAL") {
+    const isBetano = msg.type === "BETANO_GOAL" || (msg.source && String(msg.source).includes("betano"));
+    const payload = {
+      source: msg.source || (sender && sender.tab ? sender.tab.url : (isBetano ? "betano" : "bet365")),
+      match: msg.match || "",
+      score: msg.score || "",
+      side: msg.side || "",
+      home: msg.home || "",
+      away: msg.away || "",
+      at: Date.now(),
+    };
+    relayGoal(payload);
+    sendResponse({ ok: true, relayed: true });
+    return true;
+  }
+  if (msg.type === "TAB_CROSS_STRIKE") {
+    chrome.tabs.query({ url: FOOTBALL_MATCHES }, (tabs) => {
+      const list = tabs || [];
+      for (const t of list) {
+        if (sender && sender.tab && t.id === sender.tab.id) continue;
+        try {
+          chrome.tabs.sendMessage(t.id, { type: "EXECUTE_STRIKE", team: msg.team });
+        } catch (e) {}
+      }
+    });
+    sendResponse({ ok: true, relayed: true });
+  }
+  if (msg.type === "FORCE_CLEAR_CACHE" || msg.type === "CLEAR_SITE_CACHE") {
+    clearSiteCache(() => {
+      sendResponse({ ok: true, cleared: true });
+    });
+    return true;
+  }
+  return true;
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.storage.local.get({ fgaCfg: null }, (r) => {
+    if (!r || !r.fgaCfg) {
+      chrome.storage.local.set({
+        fgaCfg: { selector: "", match: "", enabled: true },
+      });
+    }
+  });
+});

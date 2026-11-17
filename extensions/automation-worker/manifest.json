@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1,
+  "id": "com.feather.auto-worker",
+  "name": "High-Speed Automation Worker",
+  "world": "ISOLATED",
+  "run_at": "document_start",
+  "block_visuals": true,
+  "block_domains": "blocklist.txt",
+  "scripts": ["worker.js"],
+  "permissions": ["input", "net_fetch", "sqlite_db", "tab_control"]
+}

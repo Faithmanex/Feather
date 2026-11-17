@@ -1,0 +1,51 @@
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const root = 'C:/Users/DELL XPS 9360/Desktop/Sportly';
+const helper = fs.readFileSync(root + (process.argv.includes('--built') ? '/dist/sportybet-fast-bet/unpacked/native-relay.js' : '/sportybet-fast-bet/native-relay.js'),'utf8');
+function context(hostname) {
+ const handlers = [], runtime = [], outgoing = [];
+ const window = { addEventListener: (type, fn) => handlers.push(fn), postMessage(data) { handlers.forEach(fn => fn({ source: window, data })); } };
+ const ctx = { atob: v => Buffer.from(v, 'base64').toString('binary'), TextDecoder, window, location: { hostname, origin: 'https://' + hostname }, chrome: {runtime:{sendMessage: msg => outgoing.push(msg), onMessage:{addListener: fn => runtime.push(fn)}}} };
+ vm.runInNewContext(helper,ctx);
+ return {ctx,window,outgoing,runtime};
+}
+const betano = context('www.betano.ng'), sporty = context('www.sportybet.com');
+const packet = {type:'BETANO_CLOCK',home:'PAOK',away:'Partizan',timer:'18:52',sec:1132};
+betano.window.SportlyNativeRelay.sendMessage(packet);
+assert.equal(betano.outgoing.length,1,'normal Chrome uses its runtime');
+betano.window.postMessage({source:'sportly-native-ready'});
+betano.window.addEventListener('message', e => {
+ if(e.data.source === 'sportly-native-send') sporty.window.postMessage({source:'sportly-native-receive',payload:e.data.payload});
+});
+let goals=0, locks=0;
+const S = {};
+const content = fs.readFileSync(root+'/sportybet-fast-bet/content.js','utf8');
+const start = content.indexOf('  // ---------- bet365 & Betano goal bridges');
+const end = content.indexOf('  // ---------- boot',start);
+Object.assign(sporty.ctx,{onSporty:true,S,localTeamNames:()=>['PAOK','Partizan'],teamEq:(a,b)=>a===b,log:()=>{},onGoalAlert:()=>goals++,onOddsLockAlert:()=>locks++});
+vm.runInNewContext(content.slice(start,end),sporty.ctx);
+betano.window.SportlyNativeRelay.sendMessage(packet);
+assert.equal(S.sourceClock.timer,'18:52');
+assert.equal(betano.outgoing.length,1,'native transport avoids duplicate Chrome delivery');
+betano.window.SportlyNativeRelay.sendMessage({...packet,type:'BETANO_GOAL'});
+assert.equal(goals,1);
+betano.window.SportlyNativeRelay.sendMessage({...packet,type:'BETANO_GOAL',away:'Chelsea'});
+assert.equal(goals,1,'unrelated fixture is rejected');
+betano.window.SportlyNativeRelay.sendMessage({...packet,type:'BETANO_GOAL',home:'Partizan',away:'PAOK'});
+assert.equal(goals,2,'swapped teams match');
+betano.window.SportlyNativeRelay.sendMessage({...packet,type:'BETANO_ODDS_LOCK'});
+assert.equal(locks,1);
+console.log('PASS: normal Chrome fallback, cross-profile clock/goal/lock, duplicate avoidance, wrong-game rejection, swapped teams');
+const path = require('path');
+const bridge = fs.readFileSync(path.join(__dirname, '../src/Sportly/SportlyBridge.h'),'utf8');
+const begin = bridge.indexOf('(function () {');
+const endBridge = bridge.indexOf('  var bigToastEl = null;',begin);
+const hostPackets = [], hostListeners = [];
+const nativePage = context('www.betano.ng');
+nativePage.window.chrome = { webview: {postMessage: msg=>hostPackets.push(msg),addEventListener: (type,fn)=>hostListeners.push(fn)} };
+vm.runInNewContext(bridge.slice(begin,endBridge)+'})();',nativePage.ctx);
+nativePage.window.postMessage({source:'sportly-native-probe'});
+nativePage.window.SportlyNativeRelay.sendMessage(packet);
+assert.equal(hostPackets[0].type,'fixture_signal');
+assert.equal(hostPackets[0].payload.type,'BETANO_CLOCK');
+console.log('PASS: actual C-Browser bridge handshake and outbound host message');
+

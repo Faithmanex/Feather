@@ -1,0 +1,772 @@
+/* FC Fast Bet — HUD (football.com). Scoped under #fpc-hud so it never leaks. */
+#fpc-hud {
+  position: fixed;
+  right: 14px;
+  bottom: 96px;
+  z-index: 2147483000;
+  width: 300px;
+  min-width: 240px;
+  max-width: calc(100vw - 28px);
+  min-height: 120px;
+  max-height: calc(100vh - 40px);
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  color: #e6e9f2;
+  background: rgba(17, 15, 33, 0.96);
+  border: 1px solid rgba(159, 246, 17, 0.55);
+  border-radius: 14px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  user-select: none;
+  resize: none;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+#fpc-hud * { box-sizing: border-box; }
+
+@keyframes fpc-pulse-warning {
+  0% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.85), 0 10px 34px rgba(0, 0, 0, 0.6);
+    border-color: #ef4444;
+  }
+  50% {
+    box-shadow: 0 0 22px 6px rgba(239, 68, 68, 0.95), 0 10px 34px rgba(0, 0, 0, 0.6);
+    border-color: #f87171;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0), 0 10px 34px rgba(0, 0, 0, 0.6);
+    border-color: rgba(159, 246, 17, 0.55);
+  }
+}
+
+#fpc-hud.pulse-alert {
+  animation: fpc-pulse-warning 0.5s ease-in-out infinite alternate !important;
+}
+
+#fpc-drag {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  background: linear-gradient(180deg, rgba(159,246,17,0.16), rgba(159,246,17,0.05));
+  cursor: grab;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  touch-action: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#fpc-drag:active { cursor: grabbing; }
+#fpc-dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #9ff611; box-shadow: 0 0 8px #9ff611;
+}
+#fpc-state {
+  font-size: 10px; font-weight: 700;
+  padding: 2px 7px; border-radius: 999px;
+  background: #34314f; color: #cfd3e6;
+}
+#fpc-state.attack   { background: #7c2d12; color: #fed7aa; }
+#fpc-state.dangerous{ background: #78350f; color: #fde68a; }
+#fpc-state.goal     { background: #052e16; color: #bbf7d0; }
+#fpc-sp { flex: 1; }
+#fpc-mobile-quickbar { display: none; }
+#fpc-drag button {
+  border: none; background: transparent; color: #cfd3e6;
+  font-size: 15px; line-height: 1; cursor: pointer; padding: 2px 5px; border-radius: 6px;
+}
+#fpc-body {
+  padding: 10px;
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+}
+#fpc-body::-webkit-scrollbar { width: 8px; }
+#fpc-body::-webkit-scrollbar-thumb { background: #3a3657; border-radius: 4px; }
+
+/* Minimized: collapse to the header only, ignoring any saved/resized height */
+#fpc-hud.collapsed { height: auto !important; min-height: 0; }
+#fpc-hud.collapsed #fpc-resize-handle { display: none; }
+#fpc-alert {
+  padding: 6px 9px; border-radius: 8px; margin-bottom: 8px;
+  font-weight: 700; font-size: 11px; text-align: center;
+}
+.fpc-row { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; flex-wrap: wrap; }
+.fpc-row label { color: #9aa0bd; font-size: 11px; white-space: nowrap; }
+#fpc-hud input[type="number"],
+#fpc-hud input[type="text"],
+#fpc-hud input[type="email"],
+#fpc-hud input[type="password"] {
+  flex: 1 !important;
+  min-width: 0 !important;
+  width: auto !important;
+  height: 26px !important;
+  line-height: 26px !important;
+  max-height: 26px !important;
+  background: #232039 !important;
+  color: #fff !important;
+  border: 1px solid #46416b !important;
+  border-radius: 6px !important;
+  padding: 0 8px !important;
+  font-size: 11px !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  outline: none !important;
+  box-sizing: border-box !important;
+}
+#fpc-hud input:focus { border-color: #9ff611 !important; }
+
+#fpc-hud #fpc-auth-gate {
+  border: 1px solid rgba(59, 130, 246, 0.6) !important;
+  background: rgba(15, 23, 42, 0.95) !important;
+  border-radius: 8px !important;
+  padding: 10px !important;
+  margin-bottom: 8px !important;
+  box-sizing: border-box !important;
+}
+#fpc-hud #fpc-login-btn {
+  width: 100% !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  max-height: 28px !important;
+  line-height: 28px !important;
+  background: #9ff611 !important;
+  color: #0c0f17 !important;
+  font-size: 11px !important;
+  font-weight: 800 !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  letter-spacing: 0.3px !important;
+  padding: 0 10px !important;
+  border: none !important;
+  border-radius: 6px !important;
+  cursor: pointer !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  box-sizing: border-box !important;
+  margin: 0 !important;
+}
+#fpc-hud #fpc-login-btn:hover { filter: brightness(1.1) !important; }
+#fpc-hud #fpc-login-btn:active { transform: scale(0.98) !important; }
+
+.fpc-read {
+  background: #14121f; border: 1px solid #2b2842; border-radius: 10px;
+  padding: 8px 9px; margin-bottom: 9px; line-height: 1.7;
+}
+.fpc-read .k { color: #8b90b0; margin-right: 5px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px; }
+.fpc-read span:not(.k) { font-weight: 600; }
+
+.fpc-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
+#fpc-hud .fpc-actions button {
+  border: none; border-radius: 10px; padding: 9px 6px;
+  font-weight: 800; font-size: 11px; letter-spacing: 0.3px; cursor: pointer; color: #14121f;
+  transition: transform 0.05s ease, filter 0.1s ease;
+}
+#fpc-hud .fpc-actions button:active { transform: translateY(1px) scale(0.99); }
+#fpc-hud .fpc-actions button.on { outline: 3px solid #fff; }
+#fpc-hud button.fpc-h { background: #9ff611; }
+#fpc-hud button.fpc-a { background: #7dd3fc; }
+#fpc-hud button.fpc-d { background: #fde047; grid-column: span 2; }
+#fpc-hud button.fpc-g { background: #4ade80; grid-column: span 2; }
+#fpc-hud button.fpc-x { background: #f87171; grid-column: span 2; }
+#fpc-hud button.fpc-o { background: #232039; color: #e6e9f2; border: 1px solid #46416b; }
+#fpc-hud button.fpc-o:hover { filter: brightness(1.2); }
+
+.fpc-section {
+  margin: 10px 0 5px; padding-top: 7px; border-top: 1px solid #2b2842;
+  font-size: 10px; font-weight: 800; letter-spacing: 0.7px; text-transform: uppercase; color: #9ff611;
+}
+.fpc-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.fpc-foot label { color: #9aa0bd; font-size: 11px; display: flex; align-items: center; gap: 5px; }
+.fpc-foot label.fpc-danger { color: #fca5a5; }
+#fpc-hud .fpc-foot select {
+  background: #232039; color: #e6e9f2; border: 1px solid #46416b;
+  border-radius: 8px; padding: 4px 6px; font-size: 11px; cursor: pointer;
+}
+#fpc-pick, #fpc-pickhome, #fpc-pickaway {
+  border: 1px solid #46416b; background: #232039; color: #e6e9f2;
+  border-radius: 8px; padding: 5px 9px; font-size: 11px; cursor: pointer;
+  transition: all 0.15s ease;
+}
+#fpc-pick:hover, #fpc-pickhome:hover, #fpc-pickaway:hover { border-color: #9ff611; }
+#fpc-pick.picking, #fpc-pickhome.picking, #fpc-pickaway.picking {
+  background: #7f1d1d !important;
+  border-color: #ef4444 !important;
+  color: #fecaca !important;
+  font-weight: 700;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.4);
+}
+.fpc-clear-btn {
+  background: #232039;
+  color: #9aa0bd;
+  border: 1px solid #46416b;
+  border-radius: 6px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.fpc-clear-btn:hover {
+  color: #f87171;
+  border-color: #f87171;
+  background: rgba(248, 113, 113, 0.1);
+}
+
+#fpc-log {
+  background: #0c0a14; border: 1px solid #232039; border-radius: 8px;
+  padding: 7px 8px; min-height: 96px; flex: 1 1 auto; overflow-y: auto;
+  font-family: "Consolas", "SF Mono", monospace; font-size: 10px; line-height: 1.5;
+  color: #9ff611; white-space: pre-wrap; word-break: break-word;
+  user-select: text;
+}
+#fpc-log::-webkit-scrollbar { width: 6px; }
+#fpc-log::-webkit-scrollbar-thumb { background: #3a3657; border-radius: 3px; }
+
+/* Advanced settings — collapsed by default */
+.fpc-adv {
+  margin: 10px 0 6px;
+  border-top: 1px solid #2b2842;
+}
+.fpc-adv > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 8px 0 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: #9ff611;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+}
+.fpc-adv > summary::-webkit-details-marker { display: none; }
+.fpc-adv > summary::before {
+  content: "\25B8";
+  font-size: 10px;
+  transition: transform 0.15s ease;
+}
+.fpc-adv[open] > summary::before { transform: rotate(90deg); }
+.fpc-adv-body { padding-top: 4px; }
+
+/* Keyboard hotkey guide (text, not buttons) */
+.fpc-guide { display: grid; gap: 4px; margin: 2px 0 8px; }
+.fpc-guide > div { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.fpc-guide kbd {
+  display: inline-block; min-width: 16px; text-align: center;
+  background: #232039; border: 1px solid #46416b; border-bottom-width: 2px;
+  border-radius: 5px; padding: 1px 5px;
+  font-family: Consolas, "SF Mono", monospace; font-size: 10px; color: #fff;
+}
+.fpc-guide .lbl { color: #9aa0bd; }
+
+#fpc-clock {
+  margin: 4px 0;
+  padding: 5px 6px;
+  border-radius: 8px;
+  background: #0c0a14;
+  border: 1px solid #232039;
+  font-family: "Consolas", "SF Mono", monospace;
+  font-size: 10.5px;
+  text-align: center;
+  color: #9aa0bd;
+  letter-spacing: 0.2px;
+}
+#fpc-clock.ok   { color: #9ff611; border-color: rgba(159, 246, 17, 0.45); }
+#fpc-clock.warn { color: #fde68a; border-color: rgba(253, 230, 138, 0.45); }
+#fpc-clock.bad  { color: #fca5a5; border-color: rgba(252, 165, 165, 0.5); }
+
+#fpc-resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 44px;
+  height: 44px;
+  cursor: nwse-resize;
+  z-index: 10;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 8px 8px;
+  opacity: 0.8;
+  border-bottom-right-radius: 14px;
+  background: radial-gradient(circle at bottom right, rgba(159, 246, 17, 0.22) 0%, transparent 70%);
+  transition: opacity 0.15s ease, background 0.15s ease;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#fpc-resize-handle:hover, #fpc-resize-handle:active {
+  opacity: 1;
+  background: radial-gradient(circle at bottom right, rgba(159, 246, 17, 0.4) 0%, transparent 75%);
+}
+#fpc-resize-handle svg {
+  display: block;
+  pointer-events: none;
+  filter: drop-shadow(0 0 2px rgba(159, 246, 17, 0.6));
+}
+
+/* Multi-Account Sync HUD Styles */
+#fpc-sync-badge {
+  font-size: 9px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-left: 4px;
+  background: #475569;
+  color: #fff;
+  font-weight: 700;
+  transition: background 0.2s ease;
+}
+#fpc-sync-badge.master { background: #16a34a; }
+#fpc-sync-badge.follower { background: #2563eb; }
+#fpc-sync-badge.disconnected { background: #dc2626; }
+
+#fpc-followers-panel {
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid #334155;
+  border-radius: 6px;
+  font-size: 11px;
+}
+#fpc-follower-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.fpc-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  background: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #475569;
+  transition: all 0.2s ease;
+}
+.fpc-chip.placed {
+  background: #064e3b;
+  color: #a7f3d0;
+  border-color: #059669;
+  box-shadow: 0 0 6px rgba(5, 150, 105, 0.4);
+}
+.fpc-chip.armed {
+  background: #78350f;
+  color: #fde68a;
+  border-color: #d97706;
+}
+.fpc-chip.failed, .fpc-chip.error {
+  background: #7f1d1d;
+  color: #fca5a5;
+  border-color: #dc2626;
+}
+
+
+/* Responsive Mobile & Touch Screen Overhaul */
+@media (max-width: 680px), (pointer: coarse) and (max-width: 900px) {
+  #fpc-hud:not(.dragged) {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(85vh - 56px) !important;
+    border-radius: 16px !important;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(159, 246, 17, 0.35) !important;
+    z-index: 2147483000 !important;
+  }
+
+  #fpc-hud.dragged {
+    position: fixed !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(95vh - 20px) !important;
+    border-radius: 16px !important;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(159, 246, 17, 0.35) !important;
+    z-index: 2147483000 !important;
+  }
+
+  /* Minimized: bottom sheet pill hugs above mobile nav bar */
+  #fpc-hud.collapsed:not(.dragged) {
+    border-radius: 24px !important;
+    height: auto !important;
+    min-height: 0 !important;
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  #fpc-drag {
+    padding: 8px 12px !important;
+    min-height: 44px !important;
+    gap: 6px !important;
+    touch-action: none !important;
+  }
+
+  #fpc-drag b {
+    font-size: 11px !important;
+  }
+
+  #fpc-drag button {
+    min-width: 36px !important;
+    min-height: 36px !important;
+    font-size: 18px !important;
+    padding: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    touch-action: manipulation !important;
+  }
+
+  /* Mobile Quick Action Buttons in header */
+  #fpc-mobile-quickbar {
+    display: flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    margin-left: auto !important;
+    margin-right: 4px !important;
+  }
+
+  .fpc-m-btn {
+    height: 32px !important;
+    padding: 0 10px !important;
+    border-radius: 6px !important;
+    font-size: 11px !important;
+    font-weight: 800 !important;
+    border: none !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    letter-spacing: 0.3px !important;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35) !important;
+    transition: transform 0.08s ease, filter 0.1s ease !important;
+    touch-action: manipulation !important;
+    -webkit-tap-highlight-color: transparent !important;
+  }
+  .fpc-m-btn:active {
+    transform: scale(0.95) !important;
+  }
+  .fpc-m-btn.fpc-m-h {
+    background: #9ff611 !important;
+    color: #0c0f17 !important;
+  }
+  .fpc-m-btn.fpc-m-a {
+    background: #38bdf8 !important;
+    color: #0c0f17 !important;
+  }
+  .fpc-m-btn.fpc-m-x {
+    background: #334155 !important;
+    color: #f87171 !important;
+    font-size: 13px !important;
+    min-width: 32px !important;
+    padding: 0 !important;
+  }
+
+  #fpc-body {
+    padding: 12px 14px !important;
+    overscroll-behavior: contain !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  /* Inputs: 16px font to eliminate iOS zoom, 38px touch height */
+  #fpc-hud input[type="number"],
+  #fpc-hud input[type="text"],
+  #fpc-hud input[type="email"],
+  #fpc-hud input[type="password"] {
+    height: 38px !important;
+    max-height: 38px !important;
+    line-height: 38px !important;
+    font-size: 16px !important;
+    border-radius: 8px !important;
+    padding: 0 10px !important;
+  }
+
+  #fpc-hud select {
+    height: 38px !important;
+    font-size: 13px !important;
+    border-radius: 8px !important;
+    padding: 0 8px !important;
+  }
+
+  .fpc-row {
+    gap: 8px !important;
+    margin-bottom: 9px !important;
+  }
+
+  .fpc-row label {
+    font-size: 12px !important;
+  }
+
+  /* Clear market button: larger hit target */
+  .fpc-clear-btn {
+    width: 38px !important;
+    height: 38px !important;
+    font-size: 16px !important;
+    border-radius: 8px !important;
+  }
+
+  /* Market pick action buttons: responsive 2x2 grid */
+  .fpc-foot {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+
+  .fpc-foot > label {
+    grid-column: span 2 !important;
+    min-height: 38px !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    font-size: 12px !important;
+  }
+
+  .fpc-foot > label input[type="checkbox"] {
+    width: 20px !important;
+    height: 20px !important;
+    flex-shrink: 0 !important;
+  }
+
+  #fpc-pick, #fpc-pickoption, #fpc-pickhome, #fpc-pickaway {
+    min-height: 40px !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    padding: 0 8px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    border-radius: 8px !important;
+    touch-action: manipulation !important;
+  }
+
+  /* API Strike Buttons */
+  #fpc-api-row {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+    margin-top: 6px !important;
+    margin-bottom: 6px !important;
+  }
+
+  /* Inline-hidden controls must stay hidden despite the grid !important rules */
+  #fpc-api-row[style*="display:none"],
+  #fpc-api-row[style*="display: none"],
+  #fpc-pickoption[style*="display:none"],
+  #fpc-pickoption[style*="display: none"],
+  #fpc-pickhome[style*="display:none"],
+  #fpc-pickhome[style*="display: none"],
+  #fpc-pickaway[style*="display:none"],
+  #fpc-pickaway[style*="display: none"] {
+    display: none !important;
+  }
+
+
+  #fpc-api-home, #fpc-api-away {
+    min-height: 46px !important;
+    font-size: 13px !important;
+    font-weight: 800 !important;
+    border-radius: 10px !important;
+    touch-action: manipulation !important;
+  }
+
+  /* Read panel stats */
+  .fpc-read {
+    padding: 10px 12px !important;
+    font-size: 12px !important;
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 4px 10px !important;
+  }
+
+  .fpc-read .k {
+    font-size: 11px !important;
+  }
+
+  /* Hide desktop keyboard shortcuts and resize handle on mobile */
+  .fpc-guide, .fpc-section-kb, #fpc-resize-handle {
+    display: none !important;
+  }
+
+  /* Auth Modal & Pill on mobile */
+  #fpc-auth-modal {
+    left: 12px !important;
+    right: 12px !important;
+    width: auto !important;
+    max-width: calc(100vw - 24px) !important;
+    top: 64px !important;
+    border-radius: 16px !important;
+  }
+
+  #fpc-auth-modal input {
+    height: 42px !important;
+    max-height: 42px !important;
+    line-height: 42px !important;
+    font-size: 16px !important;
+    border-radius: 8px !important;
+  }
+
+  #fpc-modal-login-btn {
+    height: 44px !important;
+    max-height: 44px !important;
+    line-height: 44px !important;
+    font-size: 14px !important;
+    border-radius: 8px !important;
+  }
+
+  #fpc-auth-pill {
+    right: 12px !important;
+    top: 64px !important;
+    padding: 8px 14px !important;
+    font-size: 12px !important;
+    border-radius: 24px !important;
+    min-height: 40px !important;
+  }
+}
+
+/* Standalone Auth Modal & Pill (Shown when NOT signed in) */
+#fpc-auth-modal {
+  position: fixed !important;
+  right: 14px !important;
+  top: 60px !important;
+  z-index: 2147483640 !important;
+  width: 290px !important;
+  max-width: calc(100vw - 28px) !important;
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+  font-size: 12px !important;
+  color: #e6e9f2 !important;
+  background: rgba(17, 15, 33, 0.98) !important;
+  border: 1px solid rgba(159, 246, 17, 0.6) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7) !important;
+  backdrop-filter: blur(8px) !important;
+  overflow: hidden !important;
+  user-select: none !important;
+  box-sizing: border-box !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  line-height: normal !important;
+}
+
+#fpc-auth-modal * {
+  box-sizing: border-box !important;
+}
+
+#fpc-auth-modal-header {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  padding: 8px 10px !important;
+  background: linear-gradient(180deg, rgba(159,246,17,0.16), rgba(159,246,17,0.05)) !important;
+  border-bottom: 1px solid rgba(159, 246, 17, 0.2) !important;
+  cursor: grab !important;
+  touch-action: none !important;
+}
+
+#fpc-auth-modal-header:active {
+  cursor: grabbing !important;
+}
+
+#fpc-auth-modal input[type="email"],
+#fpc-auth-modal input[type="password"],
+#fpc-auth-modal input[type="text"] {
+  display: block !important;
+  width: 100% !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  max-height: 28px !important;
+  line-height: 28px !important;
+  font-size: 11px !important;
+  padding: 0 8px !important;
+  margin: 0 !important;
+  background: #232039 !important;
+  color: #fff !important;
+  border: 1px solid #46416b !important;
+  border-radius: 6px !important;
+  outline: none !important;
+  box-sizing: border-box !important;
+  -webkit-appearance: none !important;
+}
+
+#fpc-auth-modal input:focus {
+  border-color: #9ff611 !important;
+}
+
+#fpc-modal-login-btn {
+  display: block !important;
+  width: 100% !important;
+  height: 30px !important;
+  min-height: 30px !important;
+  max-height: 30px !important;
+  line-height: 30px !important;
+  font-size: 11px !important;
+  font-weight: 800 !important;
+  background: #9ff611 !important;
+  color: #0c0f17 !important;
+  border: none !important;
+  border-radius: 6px !important;
+  cursor: pointer !important;
+  box-sizing: border-box !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  text-align: center !important;
+  transition: opacity 0.15s ease !important;
+}
+
+#fpc-modal-login-btn:hover {
+  opacity: 0.9 !important;
+}
+
+#fpc-auth-pill {
+  position: fixed !important;
+  right: 14px !important;
+  top: 60px !important;
+  z-index: 2147483640 !important;
+  display: none;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 6px 12px !important;
+  background: #110f21 !important;
+  color: #9ff611 !important;
+  border: 1px solid rgba(159, 246, 17, 0.6) !important;
+  border-radius: 20px !important;
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5) !important;
+  user-select: none !important;
+}
+
+
+/* --- Log readability upgrade --- */
+#fpc-hud .sbfb-log-bar { display:flex;align-items:center;gap:6px;padding:4px 2px 3px;
+  font-size:9px;letter-spacing:.8px;color:#64748b;font-weight:800;text-transform:uppercase; }
+#fpc-hud .sbfb-log-bar span { flex:1; }
+#fpc-hud .sbfb-log-bar button { background:#1e293b;border:1px solid #334155;color:#cbd5e1;
+  border-radius:4px;padding:2px 7px;font-size:9px;font-weight:700;cursor:pointer; }
+#fpc-hud #fpc-log { white-space:normal;color:#cbd5e1; }
+#fpc-hud #fpc-log .sb-log-line { display:flex;gap:6px;padding:1px 0;
+  border-bottom:1px solid rgba(255,255,255,.035); }
+#fpc-hud #fpc-log .sb-log-ts { color:#64748b;flex:0 0 auto; }
+#fpc-hud #fpc-log .sb-log-msg { flex:1 1 auto;word-break:break-word; }
+#fpc-hud #fpc-log .ok .sb-log-msg { color:#86efac; }
+#fpc-hud #fpc-log .warn .sb-log-msg { color:#fde68a; }
+#fpc-hud #fpc-log .error .sb-log-msg { color:#fca5a5; }
+#fpc-hud #fpc-log .timing { background:rgba(56,189,248,.12);
+  border-left:2px solid #38bdf8;padding-left:5px; }
+#fpc-hud #fpc-log .timing .sb-log-msg { color:#7dd3fc;font-weight:800; }
+#fpc-hud #fpc-log .timing .sb-log-ts { color:#38bdf8; }
+#fpc-hud #fpc-log .sb-log-empty { color:#64748b; }

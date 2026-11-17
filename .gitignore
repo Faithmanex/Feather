@@ -1,0 +1,20 @@
+# Build output
+/build/
+
+# Machine-local caches and WebView2 profile data (each is hundreds of MB)
+/.xwin-cache/
+/feather_profile/
+/.tools/*
+# The betting extension source is small and is project code, so it is tracked.
+!/.tools/score-fix/
+
+# SQLite state and logs
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Editor / OS noise
+.vs/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,8 @@
+# Project Feather Domain Blocklist
+# Network interceptor drops matching hosts in < 4 microseconds
+google-analytics.com
+googletagmanager.com
+doubleclick.net
+scorecardresearch.com
+adservice.google.com
+telemetry.tracker.io
