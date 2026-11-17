@@ -133,6 +133,15 @@ button:disabled {
   cursor: default;
 }
 
+button.stop {
+  background: var(--err);
+  color: #fff;
+}
+
+button.stop.hidden {
+  display: none;
+}
+
 .status {
   color: var(--muted);
   font-size: 12px;

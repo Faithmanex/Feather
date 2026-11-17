@@ -34,6 +34,9 @@ const state = {
   obsByPanel: new Map(),
   versionByPanel: new Map(),
   running: false,
+  stop: false,
+  ctrl: null,
+  queued: null,
   conversationId: null,
   pendingShot: null,
 };
@@ -44,18 +47,20 @@ function baseUrl() {
   return String(state.settings.backendUrl || '').replace(/\/+$/, '');
 }
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, signal } = {}) {
   let res;
   try {
     res = await fetch(`${baseUrl()}${path}`, {
       method,
+      signal,
       headers: {
         'content-type': 'application/json',
         'x-copilot-token': state.settings.token,
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-  } catch {
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
     throw new Error(`Cannot reach the backend at ${baseUrl()}. Is it running?`);
   }
 
@@ -408,6 +413,9 @@ async function runTask(message, fresh = false) {
   }
 
   state.running = true;
+  state.stop = false;
+  state.ctrl = new AbortController();
+  const signal = state.ctrl.signal;
   updateBusy();
 
   try {
@@ -428,6 +436,7 @@ async function runTask(message, fresh = false) {
     try {
       reply = await api(continuing ? '/api/message' : '/api/turn', {
         method: 'POST',
+        signal,
         body: {
           message,
           observation,
@@ -444,6 +453,7 @@ async function runTask(message, fresh = false) {
         state.versionByPanel.clear();
         reply = await api('/api/turn', {
           method: 'POST',
+          signal,
           body: { message, observation, surface: 'feather' },
         });
       } else {
@@ -453,6 +463,7 @@ async function runTask(message, fresh = false) {
     state.conversationId = reply.conversationId || state.conversationId;
 
     for (let step = 0; step < MAX_STEPS; step++) {
+      if (state.stop) break;
       if (reply.text) addMsg('assistant', reply.text);
       if (reply.notice) addMsg('note', reply.notice);
       if (reply.rejected) addMsg('note', `Rejected that action: ${reply.rejected}`);
@@ -461,6 +472,7 @@ async function runTask(message, fresh = false) {
       if (reply.retry) {
         reply = await api('/api/step', {
           method: 'POST',
+          signal,
           body: { conversationId: state.conversationId, observation: await observe(state.panelId, false) },
         });
         continue;
@@ -495,6 +507,7 @@ async function runTask(message, fresh = false) {
 
       reply = await api('/api/step', {
         method: 'POST',
+        signal,
         body: {
           conversationId: state.conversationId,
           actionResult: result,
@@ -503,17 +516,38 @@ async function runTask(message, fresh = false) {
         },
       });
     }
+
+    if (state.stop) addMsg('note', 'Stopped. Send another instruction whenever you are ready.');
   } catch (err) {
-    addMsg('error', err.message || String(err));
+    if (err?.name === 'AbortError') {
+      addMsg('note', 'Stopped.');
+    } else {
+      addMsg('error', err.message || String(err));
+    }
   } finally {
     state.running = false;
+    state.ctrl = null;
     updateBusy();
+
+    // A message typed during the run goes out as soon as it has stopped.
+    const queued = state.queued;
+    state.queued = null;
+    if (queued) setTimeout(() => runTask(queued), 0);
   }
 }
 
 function updateBusy() {
-  $('send').disabled = state.running;
-  $('input').disabled = state.running;
+  $('btnStop').classList.toggle('hidden', !state.running);
+  // The composer stays usable while a run is going: typing is how you redirect
+  // the agent mid-task, so disabling the box would remove the only voice you
+  // have until it finishes.
+  $('send').disabled = false;
+  $('input').disabled = false;
+}
+
+function requestStop() {
+  state.stop = true;
+  state.ctrl?.abort();
 }
 
 /* --------------------------------------------------------------- settings */
@@ -631,6 +665,7 @@ function init() {
       submit();
     }
   });
+  $('btnStop').addEventListener('click', requestStop);
   $('send').addEventListener('click', submit);
 
   // Ask the host for the panel list once the bridge is live.
@@ -644,8 +679,18 @@ function init() {
 function submit() {
   const input = $('input');
   const text = input.value.trim();
-  if (!text || state.running) return;
+  if (!text) return;
   input.value = '';
+
+  if (state.running) {
+    // Interrupt and redirect. The new instruction continues the same
+    // conversation, so the agent still knows what it was doing.
+    state.queued = text;
+    addMsg('note', 'Stopping, then sending your message…');
+    requestStop();
+    return;
+  }
+
   runTask(text);
 }
 
