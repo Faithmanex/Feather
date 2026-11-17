@@ -36,6 +36,27 @@ constexpr wchar_t kClassName[] = L"SportlyMultiviewHost";
 
 std::unique_ptr<Feather::SportlyWorkspace> g_workspace;
 
+/**
+ * Declare per-monitor DPI awareness before any window or WebView2 exists.
+ *
+ * Without this the process is DPI-unaware, so Windows bitmap-stretches it:
+ * GetClientRect reports virtualised coordinates while the screen shows a 1.25x
+ * copy. That mismatch is why a 1520-wide window screenshotted only its top-left
+ * corner, and it would also leave WebView2 rendering blurry.
+ *
+ * Resolved dynamically so the build does not depend on a newer SDK header.
+ */
+void EnableDpiAwareness() {
+    using SetDpiContextFn = BOOL(WINAPI*)(HANDLE);
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+        auto setContext =
+            reinterpret_cast<SetDpiContextFn>(GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+        // -4 == DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        if (setContext && setContext(reinterpret_cast<HANDLE>(static_cast<intptr_t>(-4)))) return;
+    }
+    SetProcessDPIAware(); // Windows 8.1 fallback: system DPI aware.
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_SIZE:
@@ -59,6 +80,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_SETFOCUS:
             if (g_workspace) SetFocus(g_workspace->GetHwnd());
             return 0;
+        case WM_DPICHANGED: {
+            // Moving to a monitor with another scale factor: adopt the rect
+            // Windows suggests, then re-run the workspace layout.
+            auto suggested = reinterpret_cast<RECT*>(lParam);
+            if (suggested) {
+                SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                             suggested->right - suggested->left,
+                             suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if (g_workspace) {
+                g_workspace->ResizeToParent();
+                g_workspace->Layout();
+            }
+            return 0;
+        }
         case WM_DESTROY:
             PostQuitMessage(0);
             return 0;
@@ -70,6 +107,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR /*lpCmdLine*/, int /*nCmdShow*/) {
+    EnableDpiAwareness();
     SetUnhandledExceptionFilter(Feather::FeatherCrashFilter);
     HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 

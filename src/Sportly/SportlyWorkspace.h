@@ -15,6 +15,7 @@
 #include "WebView2.h"
 #include "WebView2EnvironmentOptions.h"
 #include "wil/com.h"
+#include "Agent/AgentHost.h"
 #include "Storage/SqliteStore.h"
 
 namespace Feather {
@@ -114,6 +115,17 @@ private:
     void LoadUiHtml(ICoreWebView2* webView, bool topBar);
     void HookUiMessages(ICoreWebView2* webView, bool topBar);
 
+    // In-app agent: a right-hand dock whose WebView2 talks to AgentHost, which
+    // in turn exposes eval/CDP/screenshot and hands app commands back here.
+    void CreateAgentController();
+    void OnAgentControllerReady(ICoreWebView2Controller* controller, ICoreWebView2* webView);
+    void HookAgentMessages(ICoreWebView2* webView);
+    void HandleAgentMessage(const std::string& json);
+    void SendAgentResult(const std::string& id, bool ok, const std::string& json);
+    std::string HandleAgentCommand(const std::string& cmd, const std::string& argsJson);
+    void ToggleAgentPanel();
+    void RunAgentSelfTest();
+
     void LoadAccounts();
     void SavePanelSession();
     void RestorePanelSession();
@@ -168,6 +180,12 @@ private:
     wil::com_ptr<ICoreWebView2Controller> m_sideController;
     wil::com_ptr<ICoreWebView2> m_sideWebView;
 
+    wil::com_ptr<ICoreWebView2Controller> m_agentController;
+    wil::com_ptr<ICoreWebView2> m_agentWebView;
+    AgentHost m_agentHost;
+    bool m_agentVisible{true};
+    int64_t m_nextAdhocPanel{-1};
+
     std::vector<SportlyAccount> m_accounts;
     std::vector<std::unique_ptr<SportlyPanel>> m_panels;
     SportlySettings m_settings;
@@ -184,9 +202,11 @@ private:
     size_t m_restoringPanels{0};
 
     static constexpr UINT_PTR kLoginTimer = 1;
+    static constexpr UINT_PTR kSelfTestTimer = 3;
 
     static constexpr int kTopBarHeight = 96;
     static constexpr int kSidebarWidth = 344;
+    static constexpr int kAgentWidth = 380;
 };
 
 } // namespace Feather

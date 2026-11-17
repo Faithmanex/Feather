@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Feather Agent</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <span class="brand">Agent</span>
+      <select id="panelSelect" title="Which view the agent operates"></select>
+      <button class="icon" id="btnNew" title="Start a new task (forget the conversation)">+</button>
+      <button class="icon" id="btnSettings" title="Settings">&#9881;</button>
+    </header>
+
+    <div class="settings hidden" id="settings">
+      <label>Backend URL <input id="backendUrl" type="text" spellcheck="false" /></label>
+      <label>Pairing token <input id="token" type="password" spellcheck="false" /></label>
+      <label class="check">
+        <input type="checkbox" id="requireApproval" />
+        <span>Ask before consequential actions (send, delete, place bet&hellip;)</span>
+      </label>
+      <div class="settings-actions">
+        <button id="btnSave">Save</button>
+        <button id="btnTest" class="ghost">Test connection</button>
+        <span id="statusLine" class="status"></span>
+      </div>
+      <div class="open-row">
+        <input id="openUrl" type="text" spellcheck="false" placeholder="Open a URL in a new panel…" />
+        <button id="btnOpen" class="ghost">Open</button>
+      </div>
+      <p class="hint">
+        The model key stays on this machine in the backend's <code>.env</code>. The agent never
+        fills password or card fields, and stops before a bet is confirmed.
+      </p>
+    </div>
+
+    <main class="feed" id="feed">
+      <div class="empty" id="empty">
+        <p>Tell the agent what to set up.</p>
+        <ul>
+          <li>Open the same match on SportyBet and Betano.</li>
+          <li>Set up the 3pm games, &#8358;10 on over 1.5 each.</li>
+          <li>Arrange the panels so the two Vector tabs are side by side.</li>
+        </ul>
+      </div>
+    </main>
+
+    <footer class="composer">
+      <textarea id="input" rows="2" placeholder="Tell the agent what to do…"></textarea>
+      <button id="send">Send</button>
+    </footer>
+
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

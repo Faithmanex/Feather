@@ -1,0 +1,237 @@
+// The agent's tool executor inside Feather.
+//
+// This is a port of background.js from the Chrome extension. The only thing
+// that changed is the transport: chrome.scripting -> CDP Runtime.evaluate, and
+// chrome.debugger.sendCommand -> the host's CDP passthrough. The page-side
+// checks (rectOf / hit testing / sensitive fields) and the input sequences
+// (lib/input.js) are the same code that is unit-tested in browser-cowork.
+
+import { planClick, planDoubleClick, planDrag, planHover, planKey, planScroll } from './lib/input.js';
+import { call } from './host.js';
+
+const q = (value) => JSON.stringify(value);
+
+/**
+ * Evaluate an expression in the panel's main world and return its value.
+ * Runtime.evaluate with awaitPromise is what makes `__bp.rectOf(...)` (a
+ * promise) usable; ExecuteScript would serialise the pending promise as {}.
+ */
+async function evalIn(panelId, expression) {
+  const result = await call('cdp', {
+    panelId,
+    method: 'Runtime.evaluate',
+    params: JSON.stringify({
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true,
+    }),
+  });
+
+  if (result?.exceptionDetails) {
+    const detail = result.exceptionDetails.exception?.description || result.exceptionDetails.text || 'Evaluation failed';
+    throw new Error(String(detail).split('\n')[0]);
+  }
+  return result?.result?.value;
+}
+
+const dispatch = (panelId, method, params) =>
+  call('cdp', { panelId, method, params: JSON.stringify(params) });
+
+async function sendMouse(panelId, events) {
+  for (const event of events) await dispatch(panelId, 'Input.dispatchMouseEvent', event);
+}
+
+async function sendKey(panelId, combo) {
+  const events = planKey(combo);
+  if (!events) throw new Error(`Unsupported key "${combo}".`);
+  for (const event of events) await dispatch(panelId, 'Input.dispatchKeyEvent', event);
+}
+
+async function rectOf(panelId, args) {
+  const version = Number.isFinite(args.observationVersion) ? args.observationVersion : 'undefined';
+  const rect = await evalIn(panelId, `__bp.rectOf(${q(args.ref)}, ${version})`);
+  if (!rect) throw new Error('The page did not answer. Reload the panel and try again.');
+  if (rect.stale) throw new Error('That ref is from an older observation. Look again before clicking.');
+  if (rect.missing) throw new Error(`Ref ${args.ref} is no longer on the page.`);
+  if (rect.disabled) throw new Error(`"${rect.label}" is disabled, so this would do nothing.`);
+  if (rect.moving) throw new Error(`"${rect.label}" is still moving (animation or layout shift).`);
+  if (rect.covered) {
+    throw new Error(`"${rect.label}" is covered by ${rect.covering || 'another element'}; a click would land on that instead.`);
+  }
+  return rect;
+}
+
+/** Resolve ref-or-coordinate into a point, for hover/drag/click_at. */
+async function pointOf(panelId, args, prefix = '') {
+  if (args.ref) {
+    const rect = await rectOf(panelId, args);
+    return { x: rect.x, y: rect.y, label: rect.label };
+  }
+  const x = Number(args.x);
+  const y = Number(args.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    throw new Error(`${prefix}needs a ref, or both x and y.`);
+  }
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+const MODIFIERS = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
+
+function maskOf(keys) {
+  const list = Array.isArray(keys) ? keys : keys ? [keys] : [];
+  let mask = 0;
+  for (const key of list) {
+    const name = String(key || '').trim().toLowerCase();
+    mask |= MODIFIERS[name === 'control' ? 'ctrl' : name] || 0;
+  }
+  return mask;
+}
+
+/* -------------------------------------------------------------- page tools */
+
+const PAGE = {
+  async inspect_page(args, panelId) {
+    const maxElements = args.full ? 250 : 120;
+    const maxText = args.full ? 4000 : 1200;
+    const snapshot = await evalIn(panelId, `__bp.snapshot(${maxElements}, ${maxText})`);
+    if (!snapshot) throw new Error('The page agent is not installed in this panel.');
+    return { ok: true, snapshot };
+  },
+
+  async find_on_page(args, panelId) {
+    const limit = Math.min(Math.max(Number(args.max_results) || 20, 1), 50);
+    const found = await evalIn(panelId, `__bp.find(${q(args.query || '')}, ${limit})`);
+    if (!found) throw new Error('The page agent is not installed in this panel.');
+    return { ok: true, ...found };
+  },
+
+  async describe(args, panelId) {
+    const info = await evalIn(panelId, `__bp.describe(${q(args.ref)})`);
+    return info ? { ok: true, info } : { ok: false, error: `Unknown ref ${args.ref}` };
+  },
+
+  async click_element(args, panelId) {
+    const rect = await rectOf(panelId, args);
+    const point = { x: rect.x, y: rect.y };
+    try {
+      await sendMouse(panelId, args.double ? planDoubleClick(point) : planClick(point));
+      return { ok: true, via: 'cdp', clicked: rect.label };
+    } catch (err) {
+      const done = await evalIn(panelId, `__bp.clickDom(${q(args.ref)})`);
+      if (done) return { ok: true, via: 'dom', clicked: rect.label };
+      throw new Error(`Click failed: ${err.message}`);
+    }
+  },
+
+  async type_text(args, panelId) {
+    const rect = await rectOf(panelId, args);
+    if (rect.sensitive || rect.role === 'password') {
+      throw new Error('That is a password or secret field. The user must fill it.');
+    }
+    await sendMouse(panelId, planClick({ x: rect.x, y: rect.y }));
+    if (args.clear !== false) {
+      await sendKey(panelId, 'ctrl+a');
+      await sendKey(panelId, 'Delete');
+    }
+    await dispatch(panelId, 'Input.insertText', { text: String(args.text ?? '') });
+    if (args.submit) await sendKey(panelId, 'Enter');
+    return { ok: true, via: 'cdp', into: rect.label, submitted: Boolean(args.submit) };
+  },
+
+  async select_option(args, panelId) {
+    const out = await evalIn(panelId, `__bp.selectOption(${q(args.ref)}, ${q(args.value)})`);
+    return out || { ok: false, error: 'The page did not answer.' };
+  },
+
+  async set_range(args, panelId) {
+    const out = await evalIn(panelId, `__bp.setRange(${q(args.ref)}, ${q(args.value)})`);
+    return out || { ok: false, error: 'The page did not answer.' };
+  },
+
+  async hover(args, panelId) {
+    const point = await pointOf(panelId, args);
+    await sendMouse(panelId, planHover(point));
+    const over = await evalIn(panelId, `__bp.hitTest(${point.x}, ${point.y})`);
+    return { ok: true, via: 'cdp', at: point, over: over?.label || null };
+  },
+
+  async drag(args, panelId) {
+    const from = await pointOf(panelId, { ref: args.from_ref, x: args.from_x, y: args.from_y }, 'Drag start: ');
+    const to = await pointOf(panelId, { ref: args.to_ref, x: args.to_x, y: args.to_y }, 'Drag end: ');
+    if (from.x === to.x && from.y === to.y) {
+      throw new Error('Start and end are the same point, which is a click, not a drag.');
+    }
+    await sendMouse(panelId, planDrag(from, to, { steps: args.steps, mask: maskOf(args.keys) }));
+    const over = await evalIn(panelId, `__bp.hitTest(${to.x}, ${to.y})`);
+    return { ok: true, via: 'cdp', from, to, released_on: over?.label || null };
+  },
+
+  async click_at(args, panelId) {
+    const view = await evalIn(panelId, '__bp.viewport()');
+    if (!view) throw new Error('The page agent is not installed in this panel.');
+
+    let x = Number(args.x);
+    let y = Number(args.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('click_at needs numeric x and y.');
+
+    if (args.from_image) {
+      x /= view.dpr || 1;
+      y /= view.dpr || 1;
+    }
+    x = Math.round(x);
+    y = Math.round(y);
+
+    if (x < 0 || y < 0 || x > view.w - 1 || y > view.h - 1) {
+      throw new Error(`(${x}, ${y}) is outside the ${view.w}x${view.h} viewport. Scroll it into view first.`);
+    }
+
+    const before = await evalIn(panelId, `__bp.hitTest(${x}, ${y})`);
+    const point = { x, y };
+    const mask = maskOf(args.keys);
+    await sendMouse(panelId, args.double ? planDoubleClick(point, { mask }) : planClick(point, { mask }));
+    return { ok: true, via: 'cdp', clicked: point, on: before?.label || null };
+  },
+
+  async scroll_page(args, panelId) {
+    const view = await evalIn(panelId, '__bp.viewport()');
+    const at = {
+      x: Number.isFinite(Number(args.x)) && args.x != null ? Math.round(Number(args.x)) : Math.round((view?.w || 1000) / 2),
+      y: Number.isFinite(Number(args.y)) && args.y != null ? Math.round(Number(args.y)) : Math.round((view?.h || 800) / 2),
+    };
+    await sendMouse(panelId, planScroll(at, { dx: args.dx || 0, dy: args.dy ?? 600 }));
+    return { ok: true, via: 'cdp', dx: args.dx || 0, dy: args.dy ?? 600, at };
+  },
+
+  async press_key(args, panelId) {
+    await sendKey(panelId, args.keys || 'Enter');
+    return { ok: true, via: 'cdp', pressed: args.keys };
+  },
+
+  async capture_screenshot(_args, panelId) {
+    const [dataUrl, view] = await Promise.all([
+      call('screenshot', { panelId }),
+      evalIn(panelId, '__bp.viewport()'),
+    ]);
+    return { ok: true, dataUrl, viewport: view };
+  },
+};
+
+/* ------------------------------------------------------------------ entry */
+
+/**
+ * Run one tool. Page tools get the panel id injected; app commands (open_panel,
+ * navigate, focus_panel, ...) go straight to the host, which owns them.
+ */
+export async function executeJ(name, args = {}, panelId = 0) {
+  if (PAGE[name]) {
+    // A page tool may target any panel, not only the one on screen. That is
+    // what lets one agent work several views in a task.
+    const target = Number(args.panelId) || panelId;
+    if (!target) throw new Error('No panel is selected.');
+    return PAGE[name](args, target);
+  }
+  return call(name, { ...args, panelId: args.panelId || panelId || 0 });
+}
+
+export const PAGE_TOOLS = new Set(Object.keys(PAGE));
