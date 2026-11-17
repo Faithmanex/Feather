@@ -1,5 +1,10 @@
 # scripts/build.ps1
 # Compiles Project Feather using MSVC C++20 with maximum speed and size optimizations
+#
+# -Out lets a verification build go somewhere other than build\feather.exe, which
+# matters when the browser is running and the executable is locked by Windows.
+
+param([string]$Out = ".\build\feather.exe")
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..").Path
@@ -70,7 +75,7 @@ $cxxFlags = @(
     "/wd4702"  # unreachable code
 )
 
-$outputExe = ".\build\feather.exe"
+$outputExe = $Out
 
 $linkLibs = @(
     "third_party\webview2\WebView2LoaderStatic.lib",
@@ -96,7 +101,7 @@ $linkFlags = @(
 )
 
 Write-Host "=== Compiling Project Feather (feather.exe) ===" -ForegroundColor Cyan
-$cmdArgs = $cxxFlags + $defines + $includes + $srcFiles + @("/Fe:.\build\feather.exe", "/Fo:.\build\") + $linkFlags + $linkLibs
+$cmdArgs = $cxxFlags + $defines + $includes + $srcFiles + @("/Fe:$Out", "/Fo:.\build\\") + $linkFlags + $linkLibs
 
 & $cl $cmdArgs
 
