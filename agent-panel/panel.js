@@ -70,7 +70,11 @@ async function api(path, { method = 'GET', body, signal } = {}) {
         'The backend rejected the pairing token. Open Settings (gear) and paste the token the server printed.',
       );
     }
-    throw new Error(data.error || `Backend returned ${res.status}`);
+    throw Object.assign(new Error(data.error || `Backend returned ${res.status}`), {
+      // Code, not prose: callers must not pattern-match an error message that a
+      // later wording change can break.
+      code: data.code,
+    });
   }
   return data;
 }
@@ -299,6 +303,7 @@ async function surveyPanels() {
         site: panel.site,
         url: snap.url,
         title: snap.title,
+        match: snap.match || '',
         elements: (snap.elements || []).slice(0, 10).map((e) => `${e.ref} ${e.role} "${e.name}"`),
       });
     } catch (err) {
@@ -315,6 +320,31 @@ async function riskOf(name, args) {
     return `Navigate to ${args.url}`;
   }
   if (name === 'type_text' && args.submit) return 'Type and press Enter, which may submit the form.';
+
+  // The HUD binds bare keys: 2/5 press Place Bet, 3/6 press Confirm, n/m run the
+  // whole sequence. There is no label to inspect, so "press 3" — a confirmed
+  // bet — would otherwise pass with no prompt at all.
+  if (name === 'press_key') {
+    const keys = String(args.keys || '').trim().toLowerCase();
+    if (/^([2356]|n|m)$/.test(keys)) {
+      try {
+        const info = await executeJ('page_info', {}, Number(args.panelId) || state.panelId);
+        if (info?.hud) {
+          const effect = {
+            2: 'press Place Bet',
+            5: 'press Place Bet',
+            3: 'confirm the payment',
+            6: 'confirm the payment',
+            n: 'place the bet and, with auto-confirm on, pay it',
+            m: 'place the bet and, with auto-confirm on, pay it',
+          }[keys];
+          return `Press "${keys}" on the SportyBet HUD, which would ${effect}.`;
+        }
+      } catch {
+        /* probing is best effort */
+      }
+    }
+  }
 
   // Only labelled element actions can be judged; canvas clicks do not prompt.
   const ref = name === 'drag' ? args.from_ref : name === 'click_element' ? args.ref : null;
@@ -475,7 +505,7 @@ async function runTask(message, fresh = false) {
     } catch (err) {
       // The server pruned the conversation (or restarted). Start over rather
       // than failing the instruction.
-      if (continuing && /unknown conversation/i.test(err.message)) {
+      if (continuing && err.code === 'unknown_conversation') {
         state.conversationId = null;
         state.obsByPanel.clear();
         state.versionByPanel.clear();

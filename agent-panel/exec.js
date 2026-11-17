@@ -48,7 +48,7 @@ async function sendKey(panelId, combo) {
   for (const event of events) await dispatch(panelId, 'Input.dispatchKeyEvent', event);
 }
 
-async function rectOf(panelId, args) {
+async function rectOf(panelId, args, { dom = false } = {}) {
   const version = Number.isFinite(args.observationVersion) ? args.observationVersion : 'undefined';
   const rect = await evalIn(panelId, `__bp.rectOf(${q(args.ref)}, ${version})`);
   if (!rect) throw new Error('The page did not answer. Reload the panel and try again.');
@@ -56,8 +56,15 @@ async function rectOf(panelId, args) {
   if (rect.missing) throw new Error(`Ref ${args.ref} is no longer on the page.`);
   if (rect.disabled) throw new Error(`"${rect.label}" is disabled, so this would do nothing.`);
   if (rect.moving) throw new Error(`"${rect.label}" is still moving (animation or layout shift).`);
-  if (rect.covered) {
-    throw new Error(`"${rect.label}" is covered by ${rect.covering || 'another element'}; a click would land on that instead.`);
+  // A DOM click does not hit-test, so an overlay cannot intercept it. That is
+  // exactly what makes it the right answer for a HUD floating over the page,
+  // and the wrong answer for a dialog waiting on a decision — hence opt-in.
+  if (rect.covered && !dom) {
+    throw new Error(
+      `"${rect.label}" is covered by ${rect.covering || 'another element'}; a real click would land on that instead. ` +
+        'If the blocker is a floating overlay that is not part of the task (a HUD, a fixed bar), retry with dom:true, ' +
+        'or call set_zoom to move the page clear of it. If it is a dialog or consent prompt, deal with that first.',
+    );
   }
   return rect;
 }
@@ -112,7 +119,15 @@ const PAGE = {
   },
 
   async click_element(args, panelId) {
-    const rect = await rectOf(panelId, args);
+    const rect = await rectOf(panelId, args, { dom: Boolean(args.dom) });
+
+    // Straight to the element, past whatever is painted on top of it.
+    if (args.dom) {
+      const done = await evalIn(panelId, `__bp.clickDom(${q(args.ref)})`);
+      if (!done) throw new Error(`Ref ${args.ref} could not be clicked through the DOM.`);
+      return { ok: true, via: 'dom', clicked: rect.label };
+    }
+
     const point = { x: rect.x, y: rect.y };
     try {
       await sendMouse(panelId, args.double ? planDoubleClick(point) : planClick(point));
@@ -122,6 +137,22 @@ const PAGE = {
       if (done) return { ok: true, via: 'dom', clicked: rect.label };
       throw new Error(`Click failed: ${err.message}`);
     }
+  },
+
+  /**
+   * What the HUD currently has on screen. Approvals need this: a bare digit is
+   * a bet shortcut on a SportyBet page, and nothing in the tool arguments says
+   * so. Also reports an open Confirm to Pay sheet, which changes what a click
+   * in the slip will do.
+   */
+  async page_info(_args, panelId) {
+    return evalIn(
+      panelId,
+      `({
+        hud: !!document.querySelector('[id^="sbfb-"]'),
+        confirmSheet: !!document.querySelector('[data-op=betslip-confirm-wrap]'),
+      })`,
+    );
   },
 
   async type_text(args, panelId) {
