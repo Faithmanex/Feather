@@ -22,6 +22,7 @@ $cl = Join-Path $msvcBin "cl.exe"
 
 $srcFiles = @(
     "src\main.cpp",
+    "src\Agent\AgentHost.cpp",
     "src\Extension\ExtensionLoader.cpp",
     "src\Sportly\SportlyWorkspace.cpp",
     "src\Storage\SqliteStore.cpp",
