@@ -38,6 +38,22 @@ async function evalIn(panelId, expression) {
 const dispatch = (panelId, method, params) =>
   call('cdp', { panelId, method, params: JSON.stringify(params) });
 
+/**
+ * Call one function on the page's sportsbook bundle, or fail saying it is not
+ * there. The bundle is Feather's, injected per document; a new document may not
+ * have it yet, and "no bundle" must not look like "no rows".
+ */
+async function sportsbook(panelId, fn, callArgs = '', missing = 'sportsbook bundle') {
+  const out = await evalIn(
+    panelId,
+    `(typeof __sb !== 'undefined' && typeof __sb.${fn} === 'function' ? __sb.${fn}(${callArgs}) : null)`,
+  );
+  if (out === null || out === undefined) {
+    throw new Error(`This panel has no ${missing} loaded, so it cannot read this page. Reload the panel, then try again.`);
+  }
+  return out;
+}
+
 async function sendMouse(panelId, events) {
   for (const event of events) await dispatch(panelId, 'Input.dispatchMouseEvent', event);
 }
@@ -221,6 +237,78 @@ const PAGE = {
       };
     }
     return { ok: true, rows };
+  },
+
+  /**
+   * The URL, title and fixture of a view, whichever site it is on.
+   *
+   * A whole observation answers this, at the cost of a DOM snapshot per poll.
+   * Setting a fixture up means asking "is this page there yet?" a dozen times,
+   * so the answer gets its own short tool. confirmSheet rides along because
+   * "did anything open a payment sheet?" is asked at the same moments.
+   */
+  async page_summary(_args, panelId) {
+    const out = await evalIn(
+      panelId,
+      `({
+        url: location.href,
+        title: document.title,
+        fixture: (typeof __sb !== 'undefined' && typeof __sb.fixture === 'function' ? __sb.fixture() : ''),
+        hud: !!document.querySelector('[id^="sbfb-"]'),
+        confirmSheet: !!document.querySelector('[data-op=betslip-confirm-wrap]'),
+      })`,
+    );
+    return { ok: true, panelId, ...out };
+  },
+
+  /** Live Betano rows: both team names and the event link each one opens. */
+  async list_betano_events(_args, panelId) {
+    const rows = await sportsbook(panelId, 'betanoRows', '', 'Betano row reader');
+    return { ok: true, rows };
+  },
+
+  /** The market cards mounted right now, as key and title. */
+  async list_markets(_args, panelId) {
+    const cards = await sportsbook(panelId, 'marketCards', '', 'market card reader');
+    return { ok: true, cards };
+  },
+
+  /**
+   * Every market card the page will mount for the open tab, key and title.
+   *
+   * Markets mount as the page scrolls, so this walks the page (and puts the
+   * scroll back). "Not mounted" and "not offered" look identical otherwise,
+   * and only one of them is true.
+   */
+  async scan_markets(_args, panelId) {
+    const cards = await sportsbook(panelId, 'scanMarkets', '', 'market card reader');
+    return { ok: true, cards };
+  },
+
+  /**
+   * Where a market tab is on the page.
+   *
+   * The Goals tab only mounts markets on a real pointer press, so the honest
+   * answer is a point: click_at takes it. A scripted .click() here would look
+   * like a click and mount nothing.
+   */
+  async tab_point(args, panelId) {
+    return sportsbook(panelId, 'tabPoint', q(args.label || 'Goals'), 'market tab reader');
+  },
+
+  /**
+   * Open a live row by clicking it, and say which fixture the click was for.
+   *
+   * Rows are not links, so the click is the route — and only the page can click
+   * the cell that carries the handler without landing on an odds chip.
+   */
+  async click_row(args, panelId) {
+    return sportsbook(
+      panelId,
+      'clickRow',
+      `{home: ${q(args.home || '')}, away: ${q(args.away || '')}}`,
+      'live row reader',
+    );
   },
 
   /**

@@ -41,6 +41,9 @@ const state = {
   queued: null,
   conversationId: null,
   pendingShot: null,
+  // Set up is deterministic work on the views, not a model run, but the two
+  // share the panels: one at a time, or they would fight over the same view.
+  presetRunning: false,
   // Shell-style history for the composer. -1 means "editing a new line"; 0 is
   // the most recent entry. The draft is what was being typed before the first
   // ArrowUp, so browsing back and forward never loses it.
@@ -591,9 +594,397 @@ async function executeAction(action) {
   }
 }
 
+/* --------------------------------------------------------- set up preset */
+
+// One click, no model. Read the live list, open the earliest N fixtures that can
+// still carry a goal market on SportyBet, bind that market on each, and put the
+// same fixture on Betano so Sportly has a clock and a goal signal to watch.
+//
+// Every step below is a page tool with a panelId: list, read a row, click it,
+// bind a market, navigate. There is no stake field, no Place Bet button and no
+// Confirm to Pay sheet anywhere in this path — not as a guard that refuses them,
+// but as code that never reaches them.
+
+// A goal market's title is the whole story. "Goal Bounds", "Excluded Number of
+// Goals" and the over/under cards all mention goals and none of them is the
+// signal the Sportly HUD watches, so the title has to match all of it.
+const GOAL_MARKET = /^(Next Goal|(\d+st|\d+nd|\d+rd|\d+th) Goal)$/i;
+
+// Every view this flow drives is zoomed out first. A dock view is narrow, and at
+// 100% the live list shows one row's worth of content with the HUD sitting on
+// top of the rest; zoomed out, a row, a tab and a market card are all reachable
+// without moving anything.
+const SETUP_ZOOM = 0.5;
+
+async function zoomOut(panelId) {
+  await executeAction({ name: 'set_zoom', args: { panelId, factor: SETUP_ZOOM } });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const byPanelId = (a, b) => a.panelId - b.panelId;
+
+const teamKey = (v) =>
+  String(v == null ? '' : v)
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+/** The same two teams, whichever order the two sites print them in. */
+function sameTeams(a, b) {
+  const left = [teamKey(a?.home), teamKey(a?.away)].filter(Boolean).sort();
+  const right = [teamKey(b?.home), teamKey(b?.away)].filter(Boolean).sort();
+  return left.length === 2 && right.length === 2 && left[0] === right[0] && left[1] === right[1];
+}
+
+/** "Qatar vs Ecuador" -> {home, away}. */
+function splitFixture(text) {
+  const parts = String(text || '')
+    .split(/\s+vs\.?\s+/i)
+    .map((part) => part.trim());
+  return parts.length === 2 ? { home: parts[0], away: parts[1] } : { home: '', away: '' };
+}
+
+const goalsIn = (score) =>
+  (String(score || '').match(/\d+/g) || []).reduce((sum, n) => sum + Number(n), 0);
+
+/** Minutes played, or null when the row does not say. */
+function clockMinutes(row) {
+  const digits = /(\d{1,3})/.exec(String(row.clock || ''));
+  if (digits) return Number(digits[1]);
+  const period = String(row.period || '').toLowerCase();
+  if (/ht|half/.test(period)) return 45;
+  if (/ft|full|end|finish/.test(period)) return 90;
+  return null;
+}
+
+/**
+ * Fixtures worth staging: live, early, and still offering a goal market.
+ *
+ * `nextGoal` is the site's own answer to "can this fixture carry a goal market";
+ * the score is only the fallback for a row that does not say, and a poor one —
+ * a 3-0 game has no 1st Goal card at all.
+ */
+function presetPicks(rows) {
+  return rows
+    .filter((row) => row.status === 'live')
+    .map((row) => ({ ...row, minutes: clockMinutes(row) }))
+    .filter((row) => row.minutes !== null && row.minutes <= 60)
+    .filter((row) => (typeof row.nextGoal === 'boolean' ? row.nextGoal : goalsIn(row.score) <= 2))
+    .sort((a, b) => a.minutes - b.minutes);
+}
+
+/** Goal markets only, next goal first. */
+function goalCards(cards) {
+  const rank = (title) => {
+    if (/^next goal$/i.test(title)) return 0;
+    return Number(/^(\d+)(?:st|nd|rd|th) goal$/i.exec(title)?.[1] || 99);
+  };
+  return (cards || [])
+    .filter((card) => card.key && GOAL_MARKET.test(String(card.title || '').trim()))
+    .sort((a, b) => rank(a.title) - rank(b.title));
+}
+
+/** Which book a view is on. The URL is the truth; the account's site is the fallback. */
+function viewSite(panel) {
+  const url = String(panel.url || '').toLowerCase();
+  if (/sportybet\./.test(url)) return 'sportybet';
+  if (/betano\./.test(url)) return 'betano';
+  const site = String(panel.site || '').toLowerCase();
+  return site === 'sportybet' || site === 'betano' ? site : 'other';
+}
+
+/** Wait until a view names the fixture, and say what it named. */
+async function waitForFixture(panelId, target, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const out = await executeAction({ name: 'page_summary', args: { panelId } });
+    const fixture = String(out?.fixture || '');
+    if (out?.ok && fixture && sameTeams(splitFixture(fixture), target)) return fixture;
+    if (Date.now() >= deadline) return '';
+    await sleep(400);
+  }
+}
+
+/**
+ * Open a live fixture in a SportyBet view by clicking its row.
+ *
+ * These rows are not links, so there is no URL to navigate to: the click is the
+ * route. The row is re-read immediately before every click, because the live
+ * list re-renders and re-orders itself, and the fixture is confirmed afterwards
+ * from the page — a click that landed on the wrong row must not be reported as
+ * success.
+ */
+async function openSportyFixture(panelId, pick) {
+  const target = { home: pick.home, away: pick.away };
+  const label = `${pick.home} vs ${pick.away}`;
+
+  await zoomOut(panelId);
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const clicked = await executeAction({ name: 'click_row', args: { panelId, ...target } });
+    if (clicked?.ok === false && !clicked.missing) {
+      return { ok: false, why: String(clicked.error || 'the row could not be clicked') };
+    }
+
+    if (!clicked?.clicked) {
+      // A view already on the fixture has no list to click.
+      const already = await waitForFixture(panelId, target, 1200);
+      if (already) return { ok: true, fixture: already };
+      return { ok: false, why: `the live list does not show ${label}` };
+    }
+
+    const fixture = await waitForFixture(panelId, target, 9000);
+    if (fixture) return { ok: true, fixture };
+    await sleep(300);
+  }
+
+  return { ok: false, why: 'clicking the row did not open the fixture' };
+}
+
+/**
+ * Open the Goals tab and bind the goal market on the fixture.
+ *
+ * The tab mounts its markets on a real pointer press, so it is clicked through
+ * click_at with a point the page supplies. If no goal card is mounted yet, the
+ * page is asked again for a few seconds: markets mount late.
+ */
+async function bindGoalMarket(panelId) {
+  await zoomOut(panelId);
+
+  let cards = await executeAction({ name: 'list_markets', args: { panelId } });
+  const mounted = () => goalCards(cards?.cards || []);
+
+  if (!mounted().length) {
+    const tab = await executeAction({ name: 'tab_point', args: { panelId, label: 'Goals' } });
+    if (tab?.found && tab.inViewport) {
+      await executeAction({ name: 'click_at', args: { panelId, x: tab.x, y: tab.y } });
+      const deadline = Date.now() + 5000;
+      do {
+        await sleep(400);
+        cards = await executeAction({ name: 'list_markets', args: { panelId } });
+      } while (Date.now() < deadline && !mounted().length);
+    }
+  }
+
+  // Cards mount as the page scrolls, so the mounted set is not the offered set.
+  if (!mounted().length) {
+    cards = await executeAction({ name: 'scan_markets', args: { panelId } });
+  }
+
+  const queue = mounted();
+  if (!queue.length) return { ok: false, why: 'no goal market is mounted on the fixture' };
+
+  // bind_market binds the key it is given, and refuses with the keys that are
+  // actually mounted. One of those can be the goal market even when the card
+  // list was read a moment too early, so a refusal seeds another attempt.
+  const tried = new Set();
+  let lastError = '';
+  let index = 0;
+  while (index < queue.length && tried.size < 4) {
+    const card = queue[index++];
+    if (tried.has(card.key)) continue;
+    tried.add(card.key);
+
+    const out = await executeAction({ name: 'bind_market', args: { panelId, marketKey: card.key } });
+    if (out?.ok && out.bound) return { ok: true, key: out.marketKey || card.key, title: out.bound };
+
+    lastError = String(out?.error || 'the market would not bind');
+    for (const alt of goalCards(out?.available || [])) if (!tried.has(alt.key)) queue.push(alt);
+  }
+
+  return { ok: false, why: lastError.slice(0, 200) };
+}
+
+/** Put the same fixture on a Betano view, for the clock and the goal signal. */
+async function openBetanoFixture(panelId, row, pick) {
+  const nav = await executeAction({ name: 'navigate', args: { panelId, url: row.href } });
+  if (nav?.ok === false) return { ok: false, why: String(nav.error || 'the Betano view would not navigate') };
+
+  await zoomOut(panelId);
+
+  const fixture = await waitForFixture(panelId, { home: pick.home, away: pick.away }, 20000);
+  if (!fixture) return { ok: false, why: 'the Betano page did not come up on the fixture' };
+  return { ok: true, fixture };
+}
+
+/**
+ * Stage N live games: SportyBet view on the fixture with its goal market bound,
+ * Betano view on the same fixture.
+ *
+ * Returns what it did, one entry per pair and per slot it could not fill, so a
+ * test can check the report instead of the pixels.
+ */
+async function setupPreset(rawCount) {
+  const asked = Math.round(Number(rawCount ?? $('presetCount')?.value ?? 3));
+  const count = Math.min(4, Math.max(1, Number.isFinite(asked) ? asked : 3));
+  const result = { ok: false, count, picks: [], pairs: [], skipped: [], confirmSheets: [] };
+
+  if (state.running || state.presetRunning) {
+    addMsg('note', 'A run is already working the views. Wait for it to finish, then press Set up.');
+    return { ...result, error: 'busy' };
+  }
+
+  state.presetRunning = true;
+  updateBusy();
+
+  try {
+    // The dock's view list can be a beat behind the workspace.
+    const panels = await call('panels').catch(() => null);
+    if (Array.isArray(panels)) state.panels = panels;
+    renderViews();
+
+    const sportyViews = state.panels.filter((p) => viewSite(p) === 'sportybet').sort(byPanelId);
+    const betanoViews = state.panels.filter((p) => viewSite(p) === 'betano').sort(byPanelId);
+
+    if (!sportyViews.length) {
+      addMsg('error', 'No SportyBet view is open. Open one on the live list, then press Set up.');
+      return { ...result, error: 'no SportyBet view' };
+    }
+
+    // 1. The live list. Only views that are actually showing it can be clicked
+    // into a fixture, and a view on a match page is not one of them.
+    const lists = [];
+    let rows = null;
+    for (const view of sportyViews) {
+      const out = await executeAction({ name: 'list_live_fixtures', args: { panelId: view.panelId } });
+      if (out?.ok && (out.rows || []).some((row) => row.status === 'live')) {
+        lists.push(view);
+        if (!rows) rows = out.rows;
+      }
+    }
+
+    if (!lists.length) {
+      addMsg('note', 'No SportyBet view is on a live list. Open /live in one of them, then press Set up.');
+      return { ...result, error: 'no live list' };
+    }
+
+    const picks = presetPicks(rows).slice(0, count);
+    result.picks = picks.map((pick) => ({ home: pick.home, away: pick.away, clock: pick.clock }));
+
+    if (!picks.length) {
+      addMsg('note', `No live fixture under 60 minutes can still take a goal market (asked for ${count}).`);
+      return { ...result, error: 'nothing eligible' };
+    }
+
+    // 4a. The Betano side is read before anything is clicked, so a fixture with
+    // no Betano match leaves its SportyBet view where it is.
+    const betanoByView = new Map();
+    for (const view of betanoViews) {
+      const out = await executeAction({ name: 'list_betano_events', args: { panelId: view.panelId } });
+      if (out?.ok) betanoByView.set(view.panelId, out.rows || []);
+    }
+
+    const usedBetano = new Set();
+    const touched = new Set();
+    let listIndex = 0;
+
+    for (const pick of picks) {
+      const label = `${pick.home} vs ${pick.away}`;
+
+      const betano = [...betanoByView.entries()]
+        .filter(([panelId]) => !usedBetano.has(panelId))
+        .map(([panelId, betanoRows]) => ({ panelId, row: betanoRows.find((row) => sameTeams(row, pick)) }))
+        .find((entry) => entry.row);
+
+      // No Betano side: the slot is reported, never substituted with a
+      // different game and never bound on a view it does not belong to.
+      if (!betano) {
+        result.skipped.push({
+          fixture: label,
+          kind: 'unmatched',
+          why: betanoViews.length ? 'no Betano view offers both team names' : 'no Betano view is open',
+        });
+        continue;
+      }
+
+      const view = lists[listIndex];
+      if (!view) {
+        result.skipped.push({
+          fixture: label,
+          kind: 'unavailable',
+          why: 'no SportyBet view is left on the live list',
+        });
+        continue;
+      }
+      listIndex += 1;
+      usedBetano.add(betano.panelId);
+      touched.add(view.panelId);
+      touched.add(betano.panelId);
+
+      // 2. Open it by its row, then believe the page, not the click.
+      const opened = await openSportyFixture(view.panelId, pick);
+      if (!opened.ok) {
+        result.skipped.push({ fixture: label, kind: 'failed', why: `SportyBet #${view.panelId}: ${opened.why}` });
+        continue;
+      }
+
+      // 3. The goal market on that fixture.
+      const bound = await bindGoalMarket(view.panelId);
+      if (!bound.ok) {
+        result.skipped.push({ fixture: label, kind: 'failed', why: `SportyBet #${view.panelId}: ${bound.why}` });
+        continue;
+      }
+
+      // 4. The same fixture on Betano.
+      const watched = await openBetanoFixture(betano.panelId, betano.row, pick);
+      if (!watched.ok) {
+        result.skipped.push({
+          fixture: label,
+          kind: 'failed',
+          why:
+            `Betano #${betano.panelId}: ${watched.why} ` +
+            `(SportyBet #${view.panelId} is bound to "${bound.title}")`,
+        });
+        continue;
+      }
+
+      result.pairs.push({
+        fixture: label,
+        sportybet: { panelId: view.panelId, fixture: opened.fixture, market: bound.title, marketKey: bound.key },
+        betano: { panelId: betano.panelId, fixture: watched.fixture, href: betano.row.href },
+      });
+    }
+
+    // Nothing in this flow can bet, and this is the check that says so rather
+    // than a promise that it will not.
+    for (const panelId of touched) {
+      const info = await executeAction({ name: 'page_info', args: { panelId } });
+      if (info?.confirmSheet) result.confirmSheets.push(panelId);
+    }
+
+    result.ok = result.pairs.length > 0 && result.confirmSheets.length === 0;
+
+    const lines = result.pairs.map(
+      (pair, index) =>
+        `#${index + 1} SportyBet #${pair.sportybet.panelId} "${pair.sportybet.fixture}" → ` +
+        `${pair.sportybet.market} | Betano #${pair.betano.panelId}`,
+    );
+    for (const skip of result.skipped) lines.push(`– ${skip.fixture}: ${skip.why}`);
+
+    const head = result.pairs.length
+      ? `Set up ${result.pairs.length} of ${picks.length} live game${picks.length === 1 ? '' : 's'}.`
+      : `No game was set up (${picks.length} live fixture${picks.length === 1 ? '' : 's'} eligible).`;
+    addMsg(result.pairs.length ? 'assistant' : 'note', [head, ...lines].join('\n'));
+
+    return result;
+  } catch (err) {
+    addMsg('error', `Set up stopped: ${err.message || err}`);
+    return { ...result, error: err.message || String(err) };
+  } finally {
+    state.presetRunning = false;
+    updateBusy();
+  }
+}
+
 /* ------------------------------------------------------------------ loop */
 
 async function runTask(message, fresh = false) {
+  if (state.presetRunning) {
+    addMsg('note', 'Set up is using the views. Give it a moment, then send that again.');
+    return;
+  }
   if (!state.panels.length) {
     addMsg('error', 'Open an account or a URL first — there is nothing for the agent to work with yet.');
     return;
@@ -727,6 +1118,8 @@ async function runTask(message, fresh = false) {
 
 function updateBusy() {
   $('btnStop').classList.toggle('hidden', !state.running);
+  // Set up drives the same views as a run, so the two take turns.
+  $('btnPreset').disabled = state.running || state.presetRunning;
   // The composer stays usable while a run is going: typing is how you redirect
   // the agent mid-task, so disabling the box would remove the only voice you
   // have until it finishes.
@@ -867,6 +1260,7 @@ function init() {
     navigateHistory(e.key === 'ArrowUp' ? 1 : -1);
   });
   $('btnStop').addEventListener('click', requestStop);
+  $('btnPreset').addEventListener('click', () => setupPreset().catch(() => {}));
   $('send').addEventListener('click', submit);
 
   // Ask the host for the panel list once the bridge is live.
@@ -879,7 +1273,15 @@ function init() {
   // agent rather than a tab assistant, so tests must be able to read it without
   // driving a model. The tools themselves are exposed for the same reason —
   // a test that reimplements a tool proves nothing about the tool.
-  globalThis.__featherAgent = { workspaceObservation, observe, state, surveyPanels, executeAction, resolvePanel };
+  globalThis.__featherAgent = {
+    workspaceObservation,
+    observe,
+    state,
+    surveyPanels,
+    executeAction,
+    resolvePanel,
+    setupPreset,
+  };
 }
 
 const HISTORY_KEY = 'feather.promptHistory';
@@ -941,6 +1343,10 @@ function submit() {
   const input = $('input');
   const text = input.value.trim();
   if (!text) return;
+  if (state.presetRunning) {
+    addMsg('note', 'Set up is still working the views. Give it a moment.');
+    return;
+  }
   input.value = '';
   rememberInstruction(text);
 

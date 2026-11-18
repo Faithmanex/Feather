@@ -12,6 +12,17 @@
 
   const norm = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
 
+  // Team names differ between books in case, spacing and punctuation only. This
+  // is as far as normalising goes on purpose: "CD Árabe Unido" and "CD Arabe
+  // Unido FC" are two different fixtures, and a looser match would pair them.
+  const teamKey = (v) =>
+    norm(v)
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
   const isVisible = (el) => {
     if (!el) return false;
     const cs = getComputedStyle(el);
@@ -47,14 +58,34 @@
       return `${clean(m[1])} vs ${clean(m[2])}`;
     };
 
-    // Explicit sides first: this is what a Betano event page exposes.
-    const home = document.querySelector(
-      '[data-qa*="home-team"], [data-qa*="participant-home"], [class*="home-team"], [class*="homeTeam"]',
-    );
-    const away = document.querySelector(
-      '[data-qa*="away-team"], [data-qa*="participant-away"], [class*="away-team"], [class*="awayTeam"]',
-    );
-    if (home && away && isVisible(home) && isVisible(away)) {
+    // Explicit sides first: this is what a Betano event page exposes, and its
+    // header carries the full names while the score box next to it carries three
+    // letter codes. `querySelector` with a list answers in document order, not
+    // selector order, which is how a hidden `home-team` badge once won over the
+    // visible `home-team-info`; so the selectors are tried one at a time.
+    const firstVisible = (selectors) => {
+      for (const selector of selectors) {
+        const el = [...document.querySelectorAll(selector)].find(isVisible);
+        if (el) return el;
+      }
+      return null;
+    };
+
+    const home = firstVisible([
+      '[data-qa="home-team-info"]',
+      '[data-qa*="home-team"]',
+      '[data-qa*="participant-home"]',
+      '[class*="home-team"]',
+      '[class*="homeTeam"]',
+    ]);
+    const away = firstVisible([
+      '[data-qa="away-team-info"]',
+      '[data-qa*="away-team"]',
+      '[data-qa*="participant-away"]',
+      '[class*="away-team"]',
+      '[class*="awayTeam"]',
+    ]);
+    if (home && away) {
       add(home.textContent);
       add(away.textContent);
       if (names.length === 2) return `${names[0]} vs ${names[1]}`;
@@ -74,6 +105,10 @@
     const sporty = pair('[class*="team-name"]');
     if (sporty) return sporty;
 
+    // Betano's event page prints both names inside one participants block, so
+    // the pair lives one level down rather than being two sibling elements.
+    const betano = pair('[data-qa="participants"] .tw-truncate');
+    if (betano) return betano;
     // A single event page that exposes exactly two participants.
     const participants = pair('[data-qa*="participant"], [class*="participant-name"]');
     if (participants) return participants;
@@ -309,6 +344,30 @@
 
   /* --------------------------------------------------------- live rows ----- */
 
+  /** The row elements of the live and upcoming lists, with their status. */
+  function liveRowEls() {
+    const out = [];
+    const seen = new Set();
+    const add = (el, status) => {
+      if (!el || seen.has(el) || !isVisible(el)) return;
+      seen.add(el);
+      out.push({ el, status });
+    };
+
+    // data-op is the semantic hook; the classes are what changed between two
+    // builds of the same page.
+    for (const el of document.querySelectorAll('[data-op="label-event-live"], .m-event-live, .m-live-row')) {
+      add(el, 'live');
+    }
+    for (const el of document.querySelectorAll('[data-op="label-prematch"], .m-event-sport, .m-sports-row')) {
+      add(el, 'upcoming');
+    }
+    return out;
+  }
+
+  const rowTeams = (row) =>
+    [...row.querySelectorAll('.m-info-cell .team, .team')].map((el) => norm(el.textContent)).filter(Boolean);
+
   /**
    * The live list as rows, not text: fixture, clock, period, score, and which
    * extra markets the row offers.
@@ -319,16 +378,10 @@
    */
   function liveRows() {
     const rows = [];
-    const seen = new Set();
 
-    const add = (row, status) => {
-      if (!row || seen.has(row) || !isVisible(row)) return;
-      seen.add(row);
-
-      const teams = [...row.querySelectorAll('.m-info-cell .team, .team')]
-        .map((el) => norm(el.textContent))
-        .filter(Boolean);
-      if (teams.length < 2) return;
+    for (const { el: row, status } of liveRowEls()) {
+      const teams = rowTeams(row);
+      if (teams.length < 2) continue;
 
       const score = [...row.querySelectorAll('.m-table-cell.score .set-score, .set-score')].map((el) =>
         norm(el.textContent),
@@ -360,19 +413,160 @@
         y: Math.round(rect.top + rect.height / 2),
         inViewport: rect.bottom > 0 && rect.top < window.innerHeight,
       });
-    };
-
-    // data-op is the semantic hook; the classes are what changed between two
-    // builds of the same page.
-    for (const row of document.querySelectorAll('[data-op="label-event-live"], .m-event-live, .m-live-row')) {
-      add(row, 'live');
-    }
-    for (const row of document.querySelectorAll('[data-op="label-prematch"], .m-event-sport, .m-sports-row')) {
-      add(row, 'upcoming');
     }
 
     return rows;
   }
 
-  globalThis.__sb = { fixture, hudState, bindMarket, liveRows };
+  /**
+   * Open a live fixture by clicking its row.
+   *
+   * The click is dispatched on the row's team cell rather than at a point. A
+   * coordinate click on a live row is swallowed before it reaches the page's
+   * handler — the row is a dense table of odds buttons under a moving score
+   * animation — while a click on the cell is the one that routes. It also cannot
+   * land on an odds chip and put a stray selection in the bet slip.
+   */
+  function clickRow({ home, away } = {}) {
+    const want = [teamKey(home), teamKey(away)].filter(Boolean).sort().join('|');
+    if (want.split('|').filter(Boolean).length !== 2) {
+      return { ok: false, error: 'both team names are required' };
+    }
+
+    for (const { el: row } of liveRowEls()) {
+      const teams = rowTeams(row);
+      if (teams.length < 2) continue;
+      if ([teamKey(teams[0]), teamKey(teams[1])].sort().join('|') !== want) continue;
+
+      row.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const cell = row.querySelector('.m-info-cell') || row;
+      cell.click();
+      return { ok: true, clicked: `${teams[0]} vs ${teams[1]}`, url: location.href };
+    }
+
+    return { ok: false, missing: true, error: `no live row on this page is ${home} vs ${away}` };
+  }
+
+  /* ----------------------------------------------------------- betano ----- */
+
+  /**
+   * Betano's live list as rows: both team names and the event link.
+   *
+   * Unlike SportyBet's, these rows are anchors, so the fixture can be opened by
+   * navigating to the href instead of clicking a point. A link is only an event
+   * if it is at least /live/<slug>/<id>/ — the lobby and the competition pages
+   * are /live/ and /live/<sport>/ and must not be offered as a fixture.
+   */
+  function betanoRows() {
+    const rows = [];
+    const seen = new Set();
+
+    for (const a of document.querySelectorAll('a[href*="/live/"]')) {
+      if (!isVisible(a)) continue;
+
+      const names = [...a.querySelectorAll('[data-qa="participants"] .tw-truncate')]
+        .map((el) => norm(el.textContent))
+        .filter(Boolean);
+      if (names.length < 2) continue;
+
+      let href = '';
+      try {
+        const url = new URL(a.getAttribute('href') || a.href, location.href);
+        if (!/^\/live\/(?:[^/]+\/)+[A-Za-z0-9_-]{4,}\/?$/.test(url.pathname)) continue;
+        href = url.href;
+      } catch {
+        continue;
+      }
+      if (seen.has(href)) continue;
+      seen.add(href);
+
+      rows.push({
+        status: 'live',
+        home: names[0],
+        away: names[1],
+        href,
+        id: href.split('/').filter(Boolean).pop() || '',
+      });
+    }
+
+    return rows;
+  }
+
+  /* ------------------------------------------------------------- tabs ----- */
+
+  /**
+   * Where a market tab is, for a pointer click.
+   *
+   * The Goals tab mounts its markets on a real pointer press: a scripted
+   * .click() dispatches the event and the page re-renders nothing, so the only
+   * thing this can honestly return is a point to click at.
+   */
+  function tabPoint(label) {
+    const want = norm(label).toLowerCase() || 'goals';
+    // The site labels this tab "Goal" in one build and "Goals" in another, and a
+    // tab that is not clicked mounts nothing — so both spellings count.
+    const isTab = (text) => text === want || text === want.replace(/s$/, '');
+    const items = [...document.querySelectorAll('.m-snap-nav-item, [role="tab"]')].filter(isVisible);
+    const el = items.find((item) => isTab(norm(item.textContent).toLowerCase()));
+    if (!el) {
+      return { found: false, candidates: items.map((item) => norm(item.textContent)).filter(Boolean) };
+    }
+
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const rect = el.getBoundingClientRect();
+    const x = Math.round(rect.left + rect.width / 2);
+    const y = Math.round(rect.top + rect.height / 2);
+    return {
+      found: true,
+      label: norm(el.textContent),
+      x,
+      y,
+      inViewport: x > 0 && y > 8 && y < window.innerHeight - 8,
+    };
+  }
+
+  /**
+   * Every market card this tab will mount, keyed and titled.
+   *
+   * SportyBet mounts markets as the page scrolls, so reading what is on screen
+   * answers "what is mounted", not "what does this tab offer" — and a goal card
+   * that is not mounted looks exactly like a goal market that does not exist.
+   * This walks the page the way mountMarket does, keeps every card it sees, and
+   * puts the scroll position back.
+   */
+  async function scanMarkets() {
+    const seen = new Map();
+    const keep = () => {
+      for (const card of marketCards()) if (!seen.has(card.key)) seen.set(card.key, card);
+      return seen.size;
+    };
+
+    const y0 = window.scrollY;
+    keep();
+    try {
+      for (let i = 0; i < 12; i += 1) {
+        const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 60;
+        if (atBottom && i > 0) break;
+        window.scrollBy(0, 420);
+        await sleepMs(220);
+        keep();
+      }
+    } finally {
+      window.scrollTo(0, y0);
+    }
+
+    return [...seen.values()];
+  }
+
+  globalThis.__sb = {
+    fixture,
+    hudState,
+    bindMarket,
+    liveRows,
+    betanoRows,
+    clickRow,
+    tabPoint,
+    marketCards,
+    scanMarkets,
+  };
 })();
