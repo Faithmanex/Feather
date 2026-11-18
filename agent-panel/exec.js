@@ -62,8 +62,10 @@ async function rectOf(panelId, args, { dom = false } = {}) {
   if (rect.covered && !dom) {
     throw new Error(
       `"${rect.label}" is covered by ${rect.covering || 'another element'}; a real click would land on that instead. ` +
-        'If the blocker is a floating overlay that is not part of the task (a HUD, a fixed bar), retry with dom:true, ' +
-        'or call set_zoom to move the page clear of it. If it is a dialog or consent prompt, deal with that first.',
+        'When the blocker is a floating overlay that is part of the app (the SB Fast Bet HUD, a fixed bar) there are ' +
+        'three ways past it: retry with dom:true to dispatch straight to the element, set_zoom (0.4 on a SportyBet ' +
+        'panel) to make the page smaller than the overlay, or drag the overlay by its handle out of the way. ' +
+        'If it is a dialog or consent prompt, deal with that first.',
     );
   }
   return rect;
@@ -103,6 +105,14 @@ const PAGE = {
     const maxText = args.full ? 4000 : 1200;
     const snapshot = await evalIn(panelId, `__bp.snapshot(${maxElements}, ${maxText})`);
     if (!snapshot) throw new Error('The page agent is not installed in this panel.');
+    // MATCH is site knowledge, and it lives in the Feather bundle: the shared
+    // page agent does not know what a fixture is. Best effort — an empty answer
+    // means this page does not name one.
+    snapshot.match =
+      (await evalIn(
+        panelId,
+        `(typeof __sb !== 'undefined' && typeof __sb.fixture === 'function' ? __sb.fixture() : '')`,
+      ).catch(() => '')) || '';
     return { ok: true, snapshot };
   },
 
@@ -166,11 +176,11 @@ const PAGE = {
   async bind_market(args, panelId) {
     const out = await evalIn(
       panelId,
-      `(typeof __bp !== 'undefined' && typeof __bp.bindMarket === 'function' ? __bp.bindMarket(${q(args.marketKey)}, ${q(args.title || '')}) : null)`,
+      `(typeof __sb !== 'undefined' && typeof __sb.bindMarket === 'function' ? __sb.bindMarket(${q(args.marketKey)}, ${q(args.title || '')}) : null)`,
     );
     if (!out) {
       throw new Error(
-        'This panel is running an older page agent, so it cannot bind by key. Reload the panel, then try again.',
+        'This panel has no sportsbook bundle loaded, so it cannot bind by key. Reload the panel, then try again.',
       );
     }
     return out;
@@ -180,11 +190,11 @@ const PAGE = {
   async list_live_fixtures(_args, panelId) {
     const rows = await evalIn(
       panelId,
-      `(typeof __bp !== 'undefined' && typeof __bp.liveRows === 'function' ? __bp.liveRows() : null)`,
+      `(typeof __sb !== 'undefined' && typeof __sb.liveRows === 'function' ? __sb.liveRows() : null)`,
     );
     if (!rows) {
       throw new Error(
-        'This panel is running an older page agent, so it cannot list fixtures. Reload the panel, then try again.',
+        'This panel has no sportsbook bundle loaded, so it cannot list fixtures. Reload the panel, then try again.',
       );
     }
     if (!rows.length) {
@@ -207,11 +217,11 @@ const PAGE = {
   async panel_summary(_args, panelId) {
     const out = await evalIn(
       panelId,
-      `(typeof __bp !== 'undefined' && typeof __bp.hudState === 'function' ? __bp.hudState() : null)`,
+      `(typeof __sb !== 'undefined' && typeof __sb.hudState === 'function' ? __sb.hudState() : null)`,
     );
     if (!out) {
       throw new Error(
-        'This panel is running an older page agent, so it cannot read the HUD. Reload the panel, then try again.',
+        'This panel has no sportsbook bundle loaded, so it cannot read the HUD. Reload the panel, then try again.',
       );
     }
     if (!out.present) {

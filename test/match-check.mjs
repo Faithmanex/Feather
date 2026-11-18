@@ -55,7 +55,9 @@ for (const target of targets) {
       target.webSocketDebuggerUrl,
       `({
         url: location.href,
-        match: (globalThis.__bp && __bp.snapshot) ? __bp.snapshot(1, 0).match : null,
+        // MATCH is Feather's knowledge of the site, so it comes from the
+        // sportsbook bundle; the shared page agent no longer names fixtures.
+        match: (typeof __sb !== 'undefined' && typeof __sb.fixture === 'function') ? __sb.fixture() : null,
         hud: !!document.querySelector('[id^="sbfb-"]'),
         confirmSheet: !!document.querySelector('[data-op=betslip-confirm-wrap]'),
       })`,

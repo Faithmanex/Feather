@@ -174,6 +174,24 @@ std::string AgentHost::PanelsJson() const {
 
 /* ------------------------------------------------------------ injection */
 
+// A script that is read from agent-panel/lib and installed into every document.
+// The page agent is generic; the sportsbook bundle is Feather's knowledge of
+// SportyBet and the SB Fast Bet HUD, and lives here rather than in the shared
+// browser-cowork/lib exactly because the extension has no use for it.
+static void InstallScript(ICoreWebView2* webView, const std::string& source) {
+    std::wstring wide = Widen(source);
+    webView->AddScriptToExecuteOnDocumentCreated(
+        wide.c_str(),
+        Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+            [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }
+        ).Get());
+    webView->ExecuteScript(
+        wide.c_str(),
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }
+        ).Get());
+}
+
 void AgentHost::InjectPageAgent(Panel& panel) {
     if (!panel.webView || panel.injected) return;
     panel.injected = true;
@@ -189,21 +207,20 @@ void AgentHost::InjectPageAgent(Panel& panel) {
         return;
     }
 
-    std::wstring wide = Widen(source);
-
     // Register for every future document, then install into the current one.
-    // The script is idempotent, so running it twice is harmless.
-    panel.webView->AddScriptToExecuteOnDocumentCreated(
-        wide.c_str(),
-        Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
-            [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }
-        ).Get());
+    // The scripts are idempotent, so running them twice is harmless.
+    InstallScript(panel.webView.get(), source);
 
-    panel.webView->ExecuteScript(
-        wide.c_str(),
-        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-            [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }
-        ).Get());
+    // Optional: the page agent alone is enough to browse and click. The
+    // sportsbook bundle adds MATCH, the HUD readouts and market binding, and
+    // only exists for SportyBet/Betano pages.
+    std::string sportsbook;
+    if (ReadTextFile(m_root + L"\\agent-panel\\lib\\sportsbook.js", sportsbook)) {
+        InstallScript(panel.webView.get(), sportsbook);
+    } else if (!m_sportsbookWarned) {
+        m_sportsbookWarned = true;
+        Log("AgentHost: agent-panel\\lib\\sportsbook.js not found; HUD tools disabled");
+    }
 }
 
 /* ---------------------------------------------------------- primitives */

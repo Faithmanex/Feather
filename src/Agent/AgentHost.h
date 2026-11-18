@@ -79,6 +79,7 @@ private:
     std::function<std::string(const std::string&, const std::string&)> m_app;
     int64_t m_focus{0};
     bool m_injectWarned{false};
+  bool m_sportsbookWarned{false};
 };
 
 } // namespace Feather

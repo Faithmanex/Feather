@@ -4,6 +4,11 @@
 # files. Copies drift: the HUD fix that landed in one repo silently did not
 # exist in the other. Run this after changing either side, or with -Check to
 # fail when they differ.
+#
+# Deliberately NOT synced: agent-panel/lib/sportsbook.js. That file is Feather's
+# knowledge of SportyBet and the SB Fast Bet HUD — the Chrome extension has no
+# use for it, and keeping it here is what stops betting-site selectors leaking
+# into the shared agent. Do not add it to $files.
 param(
   [string]$Source = (Join-Path $PSScriptRoot '..\..\browser-cowork\lib'),
   [switch]$Check
