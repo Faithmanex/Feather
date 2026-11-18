@@ -41,6 +41,12 @@ const state = {
   queued: null,
   conversationId: null,
   pendingShot: null,
+  // Shell-style history for the composer. -1 means "editing a new line"; 0 is
+  // the most recent entry. The draft is what was being typed before the first
+  // ArrowUp, so browsing back and forward never loses it.
+  history: [],
+  historyAt: -1,
+  historyDraft: '',
 };
 
 /* -------------------------------------------------------------------- api */
@@ -547,6 +553,14 @@ async function executeAction(action) {
       requested,
     );
 
+    // inspect_page hands the model a snapshot with new refs. If the dock keeps
+    // the older version, the next click on a ref the model just read is refused
+    // as stale — the page is right and the bookkeeping is wrong.
+    if (name === 'inspect_page' && out?.snapshot?.version && requested) {
+      state.versionByPanel.set(requested, out.snapshot.version);
+      if (out.snapshot.state) state.obsByPanel.set(requested, out.snapshot.state);
+    }
+
     if (out?.dataUrl) {
       addShot(out.dataUrl);
       const [meta, base64] = String(out.dataUrl).split(',');
@@ -815,6 +829,7 @@ async function newTask() {
 
 function init() {
   loadSettings();
+  loadHistory();
   renderViews();
   seedFromConfig().catch(() => {});
 
@@ -836,7 +851,20 @@ function init() {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       submit();
+      return;
     }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+
+    const input = $('input');
+    // Multi-line editing keeps the arrows: Up only means history from the first
+    // line, Down only from the last. Inside the text, they move the caret.
+    const before = input.value.slice(0, input.selectionStart);
+    const after = input.value.slice(input.selectionStart);
+    if (e.key === 'ArrowUp' && before.includes('\n')) return;
+    if (e.key === 'ArrowDown' && after.includes('\n')) return;
+
+    e.preventDefault();
+    navigateHistory(e.key === 'ArrowUp' ? 1 : -1);
   });
   $('btnStop').addEventListener('click', requestStop);
   $('send').addEventListener('click', submit);
@@ -854,11 +882,67 @@ function init() {
   globalThis.__featherAgent = { workspaceObservation, observe, state, surveyPanels, executeAction, resolvePanel };
 }
 
+const HISTORY_KEY = 'feather.promptHistory';
+const HISTORY_MAX = 50;
+
+function loadHistory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+    state.history = Array.isArray(raw) ? raw.filter((t) => typeof t === 'string' && t.trim()).slice(-HISTORY_MAX) : [];
+  } catch {
+    state.history = [];
+  }
+  state.historyAt = -1;
+}
+
+function rememberInstruction(text) {
+  // A repeated instruction is not a new entry: pressing Up after sending the
+  // same thing twice should feel like one line, not two.
+  if (state.history[state.history.length - 1] !== text) {
+    state.history.push(text);
+    if (state.history.length > HISTORY_MAX) state.history = state.history.slice(-HISTORY_MAX);
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history));
+    } catch {
+      /* private mode, or the profile is read-only — history just is not saved */
+    }
+  }
+  state.historyAt = -1;
+  state.historyDraft = '';
+}
+
+/**
+ * ArrowUp / ArrowDown walk the history like a shell prompt.
+ *
+ * Text is left alone while the caret is in the middle of it, so a two-line
+ * instruction can still be edited with the arrows. Only at the very start (Up)
+ * or end (Down) does the key mean "the previous/next instruction".
+ */
+function navigateHistory(delta) {
+  const input = $('input');
+  if (!state.history.length) return;
+  if (state.historyAt === -1 && delta > 0) {
+    // Up from a fresh line: remember what was being typed.
+    state.historyDraft = input.value;
+  }
+
+  const next = state.historyAt + delta;
+  if (next < -1) return;
+  if (next >= state.history.length) return;
+
+  state.historyAt = next;
+  const text = next === -1 ? state.historyDraft : state.history[state.history.length - 1 - next];
+  input.value = text;
+  // Caret at the end, like a shell: the value is ready to edit or resend.
+  input.setSelectionRange(text.length, text.length);
+}
+
 function submit() {
   const input = $('input');
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
+  rememberInstruction(text);
 
   if (state.running) {
     // Interrupt and redirect. The new instruction continues the same

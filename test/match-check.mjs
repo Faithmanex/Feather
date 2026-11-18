@@ -69,6 +69,7 @@ for (const target of targets) {
 
   rows.push({
     title: target.title,
+    url: info.url,
     host: (() => {
       try {
         return new URL(info.url).host;
@@ -88,17 +89,30 @@ const sporty = rows.filter((r) => /sportybet/i.test(r.host || ''));
 const named = sporty.filter((r) => r.match && r.match !== '(no page agent)' && r.match !== '');
 const hudCount = sporty.filter((r) => r.hud).length;
 
+// A listing or search page has no single fixture and correctly reports none.
+// Only a view that is actually on one event has to name it.
+const onEvent = sporty.filter((r) => /sr:match|\/event\//.test(r.url || ''));
+const namedOnEvent = onEvent.filter((r) => named.includes(r));
+const invented = sporty.filter((r) => /\d\s*$/.test(r.match || '') || /\(\d+\)/.test(r.match || ''));
+
+const failed = [];
+if (onEvent.length && !namedOnEvent.length) failed.push('a view on one event reported no fixture');
+if (named.length > sporty.length) failed.push('more fixtures than panels');
+if (invented.length) failed.push('a fixture carried a score or a listing count');
+
 console.log(
   JSON.stringify(
     {
+      pass: failed.length === 0,
+      failures: failed,
       sportyPanels: sporty.length,
+      onEventPages: onEvent.length,
       namedFixtures: named.length,
       hudPanels: hudCount,
-      pass: sporty.length === 0 || named.length > 0,
     },
     null,
     2,
   ),
 );
 
-process.exitCode = sporty.length === 0 || named.length > 0 ? 0 : 1;
+process.exitCode = failed.length === 0 ? 0 : 1;

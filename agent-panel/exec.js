@@ -62,10 +62,9 @@ async function rectOf(panelId, args, { dom = false } = {}) {
   if (rect.covered && !dom) {
     throw new Error(
       `"${rect.label}" is covered by ${rect.covering || 'another element'}; a real click would land on that instead. ` +
-        'When the blocker is a floating overlay that is part of the app (the SB Fast Bet HUD, a fixed bar) there are ' +
-        'three ways past it: retry with dom:true to dispatch straight to the element, set_zoom (0.4 on a SportyBet ' +
-        'panel) to make the page smaller than the overlay, or drag the overlay by its handle out of the way. ' +
-        'If it is a dialog or consent prompt, deal with that first.',
+        'Drop real:true to dispatch straight to the element instead, which is what the default does. If you need the ' +
+        'coordinate click, move the blocker first: drag the SB Fast Bet HUD by its header (#sbfb-drag) to a corner, ' +
+        'set_zoom (0.4 on a SportyBet panel), or deal with the dialog.',
     );
   }
   return rect;
@@ -129,13 +128,28 @@ const PAGE = {
   },
 
   async click_element(args, panelId) {
-    const rect = await rectOf(panelId, args, { dom: Boolean(args.dom) });
+    // DOM dispatch is the default, not the fallback.
+    //
+    // A coordinate click is a bet on what is painted at a point: the HUD moves,
+    // rows re-render, a league header sits a few pixels above the row you meant,
+    // and a live list re-orders itself between the screenshot and the click. A
+    // DOM click addresses the element the observation named, so it cannot land
+    // on a neighbour or be eaten by an overlay. Pass real:true when the
+    // hit-test is the point — checking what a person would actually hit.
+    const real = args.real === true || args.dom === false;
+    const rect = await rectOf(panelId, args, { dom: !real });
 
-    // Straight to the element, past whatever is painted on top of it.
-    if (args.dom) {
+    if (!real) {
       const done = await evalIn(panelId, `__bp.clickDom(${q(args.ref)})`);
       if (!done) throw new Error(`Ref ${args.ref} could not be clicked through the DOM.`);
-      return { ok: true, via: 'dom', clicked: rect.label };
+      // Say it was covered: the model should still know an overlay is sitting
+      // there, even though this click went past it.
+      return {
+        ok: true,
+        via: 'dom',
+        clicked: rect.label,
+        ...(rect.covered ? { coveredBy: rect.covering || 'another element' } : {}),
+      };
     }
 
     const point = { x: rect.x, y: rect.y };
@@ -238,18 +252,28 @@ const PAGE = {
   },
 
   async type_text(args, panelId) {
-    const rect = await rectOf(panelId, args);
+    const rect = await rectOf(panelId, args, { dom: true });
     if (rect.sensitive || rect.role === 'password') {
       throw new Error('That is a password or secret field. The user must fill it.');
     }
-    await sendMouse(panelId, planClick({ x: rect.x, y: rect.y }));
+
+    // Focus the field the observation named instead of clicking at a coordinate
+    // that may now be under a floating HUD or a re-rendered bar. The click stays
+    // as the fallback for elements that refuse programmatic focus.
+    const focused = await evalIn(panelId, `__bp.focusRef(${q(args.ref)})`).catch(() => null);
+    let via = 'focus';
+    if (!focused?.ok) {
+      await sendMouse(panelId, planClick({ x: rect.x, y: rect.y }));
+      via = 'cdp';
+    }
+
     if (args.clear !== false) {
       await sendKey(panelId, 'ctrl+a');
       await sendKey(panelId, 'Delete');
     }
     await dispatch(panelId, 'Input.insertText', { text: String(args.text ?? '') });
     if (args.submit) await sendKey(panelId, 'Enter');
-    return { ok: true, via: 'cdp', into: rect.label, submitted: Boolean(args.submit) };
+    return { ok: true, via, into: rect.label, submitted: Boolean(args.submit) };
   },
 
   async select_option(args, panelId) {

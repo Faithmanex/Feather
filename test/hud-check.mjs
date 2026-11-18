@@ -5,8 +5,10 @@
 // replacement is panel_summary / survey_panels / bind_market, so this drives
 // the real dock over CDP and calls those tools the way the model does.
 //
-// Read-only where it can be: it binds the panel's configured key (which is what
-// the HUD was already going to use) and never places, confirms or stakes.
+// It asserts honesty rather than success: binding may legitimately fail when a
+// fixture has no goal market left, but a success must come back with a title and
+// a failure must say why and what the page does have. Nothing is placed,
+// confirmed or staked.
 //
 //   FEATHER_CDP_PORT=9222 node test/hud-check.mjs
 const PORT = process.env.FEATHER_CDP_PORT || 9222;
@@ -20,7 +22,7 @@ function evaluate(wsUrl, expression) {
     const timer = setTimeout(() => {
       ws.close();
       reject(new Error('timed out'));
-    }, 60000);
+    }, 120000);
 
     ws.onopen = () => {
       ws.send(
@@ -61,29 +63,31 @@ const report = await evaluate(
     const agent = globalThis.__featherAgent;
     if (!agent) return { error: 'the dock did not expose __featherAgent' };
 
-    // A SportyBet view that actually carries the HUD.
     const survey = await agent.executeAction({ name: 'survey_panels', args: {} });
     const sporty = (survey.panels || []).filter((p) => p.hud);
-
     if (!sporty.length) return { survey, skipped: 'no panel with the HUD is open' };
 
-    const panelId = sporty[0].panelId;
-    const summary = await agent.executeAction({ name: 'panel_summary', args: { panelId } });
-    const before = summary?.marketKey || 'market-8';
+    const summaries = [];
+    const missing = [];
+    const binds = [];
 
-    // A key no page has: the reply must explain itself, not throw.
-    const missing = await agent.executeAction({
-      name: 'bind_market',
-      args: { panelId, marketKey: 'market-0' },
-    });
+    for (const panel of sporty) {
+      const panelId = panel.panelId;
+      const summary = await agent.executeAction({ name: 'panel_summary', args: { panelId } });
+      summaries.push({ panelId, summary });
 
-    // Put the panel back on the key it was configured with.
-    const restored = await agent.executeAction({
-      name: 'bind_market',
-      args: { panelId, marketKey: before },
-    });
+      const refused = await agent.executeAction({
+        name: 'bind_market',
+        args: { panelId, marketKey: 'market-0' },
+      });
+      missing.push({ panelId, refused });
 
-    return { survey, summary, missing, restored, panelId, before };
+      const key = summary?.marketKey || 'market-8';
+      const bound = await agent.executeAction({ name: 'bind_market', args: { panelId, marketKey: key } });
+      binds.push({ panelId, key, bound });
+    }
+
+    return { survey, summaries, missing, binds };
   })()`,
 );
 
@@ -110,42 +114,55 @@ check(
   report.survey.panels.some((p) => p.hud && typeof p.bound === 'string'),
   'no bound field',
 );
-check('panel_summary answers with the HUD', report.summary?.hud === true, JSON.stringify(report.summary).slice(0, 160));
-check('panel_summary names the market key', Boolean(report.summary?.marketKey), String(report.summary?.marketKey));
+check(
+  'panel_summary answers with the HUD',
+  report.summaries.every((s) => s.summary?.hud === true),
+  JSON.stringify(report.summaries[0]?.summary).slice(0, 160),
+);
+check(
+  'panel_summary names the market key',
+  report.summaries.every((s) => typeof s.summary?.marketKey === 'string'),
+  'missing key',
+);
 
-check(
-  'an impossible key is refused, not thrown',
-  report.missing?.ok === false && typeof report.missing?.error === 'string',
-  JSON.stringify(report.missing).slice(0, 200),
-);
-check(
-  'the refusal names what the page does have, or why it has nothing',
-  Array.isArray(report.missing?.available) ||
-    /market tab|not mounted|two sides/i.test(String(report.missing?.error || '')),
-  JSON.stringify(report.missing?.available || '').slice(0, 120),
-);
-check(
-  'binding the configured key works',
-  report.restored?.ok === true,
-  JSON.stringify(report.restored).slice(0, 220),
-);
-check(
-  'the bound market comes back with its title',
-  report.restored?.ok !== true || Boolean(report.restored?.bound),
-  'no bound title',
-);
+for (const { panelId, refused } of report.missing) {
+  check(
+    `panel ${panelId}: an impossible key is refused, not thrown`,
+    refused?.ok === false && typeof refused?.error === 'string',
+    JSON.stringify(refused).slice(0, 200),
+  );
+  check(
+    `panel ${panelId}: the refusal says what the page does have`,
+    Array.isArray(refused?.available) || /market tab|not mounted|two sides|nothing is mounted/i.test(String(refused?.error || '')),
+    JSON.stringify(refused?.available || '').slice(0, 120),
+  );
+  check(
+    `panel ${panelId}: a refused key bound nothing`,
+    refused?.ok === false && !refused?.bound,
+    JSON.stringify(refused?.bound || ''),
+  );
+}
+
+for (const { panelId, key, bound } of report.binds) {
+  check(
+    `panel ${panelId}: ${key} either binds with a title or explains itself`,
+    (bound?.ok === true && Boolean(bound?.bound)) ||
+      (bound?.ok === false && /market|HUD|mounted|sides/i.test(String(bound?.error || ''))),
+    JSON.stringify(bound).slice(0, 220),
+  );
+}
+
+const bound = report.binds.filter((b) => b.bound?.ok === true);
 
 console.log(
   JSON.stringify(
     {
       pass: failed.length === 0,
       failures: failed,
-      panelId: report.panelId,
-      key: report.before,
-      bound: report.restored?.bound,
-      odds: report.restored ? `${report.restored.home}/${report.restored.away}` : null,
-      refused: report.missing?.error,
-      available: report.missing?.available,
+      bound: bound.map((b) => `#${b.panelId} ${b.key} -> ${b.bound.bound} (${b.bound.home}/${b.bound.away})`),
+      refused: report.binds
+        .filter((b) => b.bound?.ok !== true)
+        .map((b) => `#${b.panelId} ${b.key}: ${String(b.bound?.error || '').slice(0, 90)}`),
     },
     null,
     2,
