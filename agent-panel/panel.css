@@ -44,15 +44,17 @@ body {
   color: var(--accent);
 }
 
-#panelSelect {
+/* A count, not a picker: the agent works every view, so there is nothing to
+   select. This line exists so the number of views is visible at a glance. */
+.views {
   flex: 1;
   min-width: 0;
-  background: #0d141c;
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 5px 6px;
-  font: inherit;
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .icon {

@@ -155,6 +155,78 @@ const PAGE = {
     );
   },
 
+  /**
+   * Bind a market by key instead of by clicking the card nearest a coordinate.
+   *
+   * Pick Market binds whatever card is in view; in a narrow panel that was
+   * routinely the wrong one, and the first honest signal came from the BOUND
+   * readout afterwards. This asks the HUD for the key directly and reports what
+   * it actually bound — or, when the key is not mounted, which keys are.
+   */
+  async bind_market(args, panelId) {
+    const out = await evalIn(
+      panelId,
+      `(typeof __bp !== 'undefined' && typeof __bp.bindMarket === 'function' ? __bp.bindMarket(${q(args.marketKey)}, ${q(args.title || '')}) : null)`,
+    );
+    if (!out) {
+      throw new Error(
+        'This panel is running an older page agent, so it cannot bind by key. Reload the panel, then try again.',
+      );
+    }
+    return out;
+  },
+
+  /** One row per live fixture: teams, score, clock, period, and its markets. */
+  async list_live_fixtures(_args, panelId) {
+    const rows = await evalIn(
+      panelId,
+      `(typeof __bp !== 'undefined' && typeof __bp.liveRows === 'function' ? __bp.liveRows() : null)`,
+    );
+    if (!rows) {
+      throw new Error(
+        'This panel is running an older page agent, so it cannot list fixtures. Reload the panel, then try again.',
+      );
+    }
+    if (!rows.length) {
+      return {
+        ok: true,
+        rows,
+        note:
+          'No live rows on this page. It is only a live list if the URL is /live or /live_list; ' +
+          'on a match page use page_summary instead.',
+      };
+    }
+    return { ok: true, rows };
+  },
+
+  /**
+   * The whole SportyBet state for one panel in one call: fixture, clock, bound
+   * market, sides, stake, slip count. Re-reading a full observation per panel to
+   * answer "is this bound?" was most of the token cost of a session.
+   */
+  async panel_summary(_args, panelId) {
+    const out = await evalIn(
+      panelId,
+      `(typeof __bp !== 'undefined' && typeof __bp.hudState === 'function' ? __bp.hudState() : null)`,
+    );
+    if (!out) {
+      throw new Error(
+        'This panel is running an older page agent, so it cannot read the HUD. Reload the panel, then try again.',
+      );
+    }
+    if (!out.present) {
+      return {
+        ok: true,
+        panelId,
+        hud: false,
+        note:
+          'No SB Fast Bet HUD in this panel. Reload the page first — the extension injects it on load. ' +
+          'If it is still absent, this is not a SportyBet page.',
+      };
+    }
+    return { ok: true, panelId, hud: true, ...out };
+  },
+
   async type_text(args, panelId) {
     const rect = await rectOf(panelId, args);
     if (rect.sensitive || rect.role === 'password') {
@@ -259,7 +331,11 @@ export async function executeJ(name, args = {}, panelId = 0) {
     // A page tool may target any panel, not only the one on screen. That is
     // what lets one agent work several views in a task.
     const target = Number(args.panelId) || panelId;
-    if (!target) throw new Error('No panel is selected.');
+    if (!target) {
+      throw new Error(
+        'No panel was named. There is no active tab — pass panelId (survey_panels lists them).',
+      );
+    }
     return PAGE[name](args, target);
   }
   return call(name, { ...args, panelId: args.panelId || panelId || 0 });

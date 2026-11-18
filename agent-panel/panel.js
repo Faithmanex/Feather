@@ -28,7 +28,10 @@ const state = {
   settings: { ...DEFAULTS },
   panels: [],
   accounts: [],
-  panelId: 0,
+  // The view the agent last acted on. It is not a user choice and not a tab
+  // selection: the agent works the whole workspace and names a panel per action.
+  // The cursor only supplies a sensible default once it has chosen one.
+  cursor: 0,
   // One baseline per panel: a diff is only meaningful against the same view.
   obsByPanel: new Map(),
   versionByPanel: new Map(),
@@ -185,35 +188,13 @@ function askApproval(reason, callText) {
 
 /* --------------------------------------------------------------- panels */
 
-function renderPanels() {
-  const select = $('panelSelect');
-  const selected = state.panelId;
-
-  select.innerHTML = '';
-  if (!state.panels.length) {
-    const opt = document.createElement('option');
-    opt.textContent = 'No panels open';
-    opt.value = '';
-    select.appendChild(opt);
-    select.disabled = true;
-    return;
-  }
-
-  select.disabled = false;
-  for (const panel of state.panels) {
-    const opt = document.createElement('option');
-    opt.value = String(panel.panelId);
-    opt.textContent = `${panel.label} · ${panel.site || 'web'}`;
-    if (panel.panelId === selected) opt.selected = true;
-    select.appendChild(opt);
-  }
-}
-
-function selectPanel(panelId) {
-  state.panelId = Number(panelId) || 0;
-  // Switching the view does not discard other panels' baselines: the agent may
-  // come back to them later in the same task.
-  renderPanels();
+function renderViews() {
+  const el = $('views');
+  const count = state.panels.length;
+  el.textContent = count ? `${count} view${count === 1 ? '' : 's'}` : 'no views';
+  el.title = count
+    ? 'The agent can act on any of them. There is no active tab.'
+    : 'Open an account or a URL to give the agent something to work with.';
 }
 
 /* ---------------------------------------------------------- observation */
@@ -261,15 +242,28 @@ function settingsLine(settings) {
   );
 }
 
-async function observe(panelId, full = true) {
-  if (!panelId) throw new Error('No panel is selected.');
+/**
+ * Read one panel and keep that panel's diff baseline current.
+ * Returns the formatted text only — the caller adds whichever header it needs.
+ *
+ * `fresh` asks for the whole view regardless of what was read before. The
+ * workspace block needs it: a diff of a page nobody has seen in this task says
+ * "no change" and nothing else, which is worse than useless for choosing which
+ * view to work in.
+ */
+async function panelText(panelId, full, fresh = false) {
+  if (!panelId) throw new Error('No panel is targeted. Pass panelId.');
   const out = await executeJ('inspect_page', { full }, panelId);
   if (!out?.snapshot) throw new Error('The page returned no observation.');
 
-  const result = buildObservation(out.snapshot, state.obsByPanel.get(panelId) || null);
+  const previous = fresh ? null : state.obsByPanel.get(panelId) || null;
+  const result = buildObservation(out.snapshot, previous);
   state.obsByPanel.set(panelId, result.state);
   state.versionByPanel.set(panelId, out.snapshot.version);
+  return result.text;
+}
 
+async function observe(panelId, full = true) {
   const panel = state.panels.find((p) => p.panelId === panelId);
   let head = `PANEL: ${panelId} "${panel?.label || 'view'}" (${panel?.site || 'web'})\n`;
 
@@ -282,10 +276,88 @@ async function observe(panelId, full = true) {
     if (settings) head += `${settingsLine(settings)}\n`;
   }
 
-  return head + panelListText() + '\n\n' + result.text;
+  return head + panelListText() + '\n\n' + (await panelText(panelId, full));
 }
 
-/** Observe a panel without changing the one the user has selected. */
+/**
+ * What a task starts from: every view at once.
+ *
+ * The dock used to observe whichever panel was in its dropdown, which made the
+ * agent a per-tab assistant — it could only ever see the tab someone had picked
+ * for it, and "set up 4 games" meant five read_panel calls before any work. One
+ * compact block per view costs a moment once per instruction and lets it plan
+ * across the whole workspace instead of guessing one tab at a time.
+ */
+async function workspaceObservation() {
+  await ensureAccounts();
+  const settings = await call('settings').catch(() => null);
+
+  const out = [
+    `WORKSPACE: ${state.panels.length} views. There is no active tab — every page tool takes a panelId.`,
+    accountsLine(),
+    settingsLine(settings),
+    `PANELS: ${state.panels
+      .map((p) => `${p.panelId} "${p.label}" ${p.site}${p.focused ? ' (focused)' : ''}`)
+      .join(' | ')}`,
+  ].filter(Boolean);
+
+  for (const panel of state.panels) {
+    try {
+      const text = await panelText(panel.panelId, true, true);
+
+      // The account's site and the page on screen are different facts: a
+      // SportyBet account can be looking at Betano. Saying only the account site
+      // here made the header lie about four views. Name both when they differ.
+      const url = /^URL: (.+)$/m.exec(text)?.[1] || '';
+      let host = '';
+      try {
+        host = new URL(url).host.replace(/^www\./, '');
+      } catch {
+        /* about:blank and friends */
+      }
+      const on = host && !host.toLowerCase().includes(String(panel.site || '').toLowerCase()) ? `, on ${host}` : '';
+
+      out.push('');
+      out.push(`#${panel.panelId} "${panel.label}" (${panel.site || 'web'}${on})`);
+
+      // URL, TITLE, MATCH, scroll, viewport, then the first few controls. The
+      // page text is what full observations cost most; skip it here.
+      const lines = [];
+      for (const line of text.split('\n')) {
+        if (/^PAGE TEXT:/.test(line)) break;
+        lines.push(line);
+        if (lines.length >= 12) break;
+      }
+      for (const line of lines) out.push(`  ${line}`);
+    } catch (err) {
+      out.push('');
+      out.push(`#${panel.panelId} "${panel.label}" (${panel.site || 'web'})`);
+      out.push(`  could not be read: ${err.message}`);
+    }
+  }
+
+  return out.join('\n');
+}
+
+/**
+ * What the model sees after an action: the view that changed, or — when the
+ * action was about the workspace itself (opening or closing a view) — the whole
+ * workspace, which is now different.
+ */
+async function afterActionObservation(panelId) {
+  if (panelId) {
+    try {
+      return await observe(panelId, false);
+    } catch (err) {
+      // A closed or crashed view is not a reason to abandon the run.
+      if (!state.panels.some((p) => p.panelId === panelId)) return workspaceObservation();
+      throw err;
+    }
+  }
+  return workspaceObservation();
+}
+
+/** Observe a panel without changing anything else. */
 async function readPanel(panelId, full) {
   return observe(panelId, full === true);
 }
@@ -297,6 +369,30 @@ async function surveyPanels() {
     try {
       const out = await executeJ('inspect_page', { full: false }, panel.panelId);
       const snap = out.snapshot || {};
+
+      // The HUD's own state rides along. "Is this one already bound?" was
+      // answered by reading each panel's whole text, which is most of the cost
+      // of a session that touches four panels.
+      let bet = {};
+      try {
+        const hud = await executeJ('panel_summary', {}, panel.panelId);
+        if (hud?.hud) {
+          bet = {
+            hud: true,
+            stage: hud.stage,
+            bound: hud.bound || '',
+            marketKey: hud.marketKey || '',
+            stake: hud.stake,
+            win: hud.win,
+            confirmSheet: hud.confirmSheet,
+          };
+        } else {
+          bet = { hud: false };
+        }
+      } catch {
+        /* the HUD is optional; the row is still useful without it */
+      }
+
       rows.push({
         panelId: panel.panelId,
         label: panel.label,
@@ -305,6 +401,7 @@ async function surveyPanels() {
         title: snap.title,
         match: snap.match || '',
         elements: (snap.elements || []).slice(0, 10).map((e) => `${e.ref} ${e.role} "${e.name}"`),
+        ...bet,
       });
     } catch (err) {
       rows.push({ panelId: panel.panelId, label: panel.label, error: err.message });
@@ -328,7 +425,7 @@ async function riskOf(name, args) {
     const keys = String(args.keys || '').trim().toLowerCase();
     if (/^([2356]|n|m)$/.test(keys)) {
       try {
-        const info = await executeJ('page_info', {}, Number(args.panelId) || state.panelId);
+        const info = await executeJ('page_info', {}, resolvePanel(args));
         if (info?.hud) {
           const effect = {
             2: 'press Place Bet',
@@ -351,7 +448,7 @@ async function riskOf(name, args) {
   if (!ref) return null;
 
   try {
-    const probe = await executeJ('describe', { ref }, Number(args.panelId) || state.panelId);
+    const probe = await executeJ('describe', { ref }, resolvePanel(args));
     const info = probe?.info;
     if (!info) return null;
     const target = `${info.role} "${info.name}"${info.href ? ` → ${info.href}` : ''}`;
@@ -364,9 +461,27 @@ async function riskOf(name, args) {
   return null;
 }
 
+/**
+ * Which panel an action is for.
+ *
+ * There is no selected tab. The model names a panel per action; the cursor is
+ * only the last one it worked on, which makes "and now the stake" work without
+ * repeating the id. With a single view open, that view is unambiguous.
+ */
+function resolvePanel(args = {}) {
+  const named = Number(args.panelId);
+  if (named && state.panels.some((p) => p.panelId === named)) return named;
+  if (named) return named;
+  if (state.cursor && state.panels.some((p) => p.panelId === state.cursor)) return state.cursor;
+  if (state.panels.length === 1) return state.panels[0].panelId;
+  return 0;
+}
+
 async function executeAction(action) {
   const { name, args = {} } = action;
-  const requested = Number(args.panelId) || state.panelId;
+  const requested = resolvePanel(args);
+  // Remember where the work is happening, for the observation that follows.
+  if (requested) state.cursor = requested;
 
   // Skills live on the server; load the body or a reference on demand.
   if (name === 'use_skill' || name === 'read_skill') {
@@ -465,8 +580,8 @@ async function executeAction(action) {
 /* ------------------------------------------------------------------ loop */
 
 async function runTask(message, fresh = false) {
-  if (!state.panelId) {
-    addMsg('error', 'Open a panel first (or use “Open” in settings).');
+  if (!state.panels.length) {
+    addMsg('error', 'Open an account or a URL first — there is nothing for the agent to work with yet.');
     return;
   }
 
@@ -488,7 +603,7 @@ async function runTask(message, fresh = false) {
       state.versionByPanel.clear();
     }
 
-    const observation = await observe(state.panelId, true);
+    const observation = await workspaceObservation();
 
     let reply;
     try {
@@ -533,7 +648,7 @@ async function runTask(message, fresh = false) {
         reply = await api('/api/step', {
           method: 'POST',
           signal,
-          body: { conversationId: state.conversationId, observation: await observe(state.panelId, false) },
+          body: { conversationId: state.conversationId, observation: await afterActionObservation(null) },
         });
         continue;
       }
@@ -547,18 +662,18 @@ async function runTask(message, fresh = false) {
       const result = await executeAction(reply.action);
       await new Promise((r) => setTimeout(r, SETTLE_MS));
 
-      // Observe the panel the action targeted, not just the selected one: that
-      // is what makes a single agent usable across several views.
+      // Observe the panel the action targeted, not "the" panel: a single agent
+      // works several views, and the one that changed is the one worth reading.
       const acted =
         reply.action.name === 'open_panel' || reply.action.name === 'close_panel'
-          ? state.panelId
-          : Number(reply.action.args?.panelId) || state.panelId;
+          ? 0
+          : resolvePanel(reply.action.args || {});
 
       let observation;
       try {
-        observation = await observe(acted, false);
+        observation = await afterActionObservation(acted);
       } catch (err) {
-        state.obsByPanel.delete(acted);
+        if (acted) state.obsByPanel.delete(acted);
         observation = `[The page could not be read after the action: ${err.message}]`;
       }
 
@@ -700,19 +815,17 @@ async function newTask() {
 
 function init() {
   loadSettings();
-  renderPanels();
+  renderViews();
   seedFromConfig().catch(() => {});
 
   onPanels((panels) => {
     state.panels = panels;
-    if (!state.panelId || !panels.some((p) => p.panelId === state.panelId)) {
-      const focused = panels.find((p) => p.focused) || panels[0];
-      state.panelId = focused?.panelId || 0;
-    }
-    renderPanels();
+    // The cursor is not a selection. It only stops pointing at a view that has
+    // gone away, so the next action that omits panelId does not hit a dead id.
+    if (state.cursor && !panels.some((p) => p.panelId === state.cursor)) state.cursor = 0;
+    renderViews();
   });
 
-  $('panelSelect').addEventListener('change', (e) => selectPanel(e.target.value));
   $('btnNew').addEventListener('click', () => newTask().catch(() => {}));
   $('btnSettings').addEventListener('click', () => $('settings').classList.toggle('hidden'));
   $('btnSave').addEventListener('click', saveSettings);
@@ -731,9 +844,14 @@ function init() {
   // Ask the host for the panel list once the bridge is live.
   call('panels').then((panels) => {
     state.panels = panels || [];
-    if (!state.panelId && state.panels.length) state.panelId = state.panels[0].panelId;
-    renderPanels();
+    renderViews();
   }).catch(() => {});
+
+  // Test surface: the workspace observation is the thing that makes this an
+  // agent rather than a tab assistant, so tests must be able to read it without
+  // driving a model. The tools themselves are exposed for the same reason —
+  // a test that reimplements a tool proves nothing about the tool.
+  globalThis.__featherAgent = { workspaceObservation, observe, state, surveyPanels, executeAction, resolvePanel };
 }
 
 function submit() {
