@@ -36,6 +36,26 @@ std::string ExtensionLoader::GenerateCryptographicNonce() {
 }
 
 std::wstring ExtensionLoader::GetSportlyRoot() {
+    wchar_t executablePath[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, executablePath, MAX_PATH)) {
+        std::wstring directory(executablePath);
+        const auto separator = directory.find_last_of(L"\\/");
+        if (separator != std::wstring::npos) {
+            directory.resize(separator);
+            const auto hasBundledExtensions = [](const std::wstring& base) {
+                return GetFileAttributesW((base + L"\\football-goal-alert\\manifest.json").c_str()) != INVALID_FILE_ATTRIBUTES &&
+                       GetFileAttributesW((base + L"\\sportybet-fast-bet\\manifest.json").c_str()) != INVALID_FILE_ATTRIBUTES;
+            };
+            const std::wstring alongside = directory + L"\\extensions\\sportly";
+            if (hasBundledExtensions(alongside)) return alongside;
+            const auto parentSeparator = directory.find_last_of(L"\\/");
+            if (parentSeparator != std::wstring::npos) {
+                const std::wstring inSourceTree = directory.substr(0, parentSeparator) + L"\\extensions\\sportly";
+                if (hasBundledExtensions(inSourceTree)) return inSourceTree;
+            }
+        }
+    }
+
     wchar_t userProfile[MAX_PATH]{};
     GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH);
     std::wstring defaultDesktop = std::wstring(userProfile) + L"\\Desktop\\Sportly";

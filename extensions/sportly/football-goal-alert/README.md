@@ -1,0 +1,87 @@
+# FC Goal Alert — bet365 → football.com
+
+Watches a live fixture on **bet365** or Betano and, the moment its score
+increases, alerts you and acts on the matching football.com market. With
+**API direct** and auto-place enabled, it sends the order automatically.
+
+## Components
+
+| File | Where it runs | Role |
+|---|---|---|
+| `bet365-watch.js` | `https://*.bet365.com/*` | Reads the live score of the picked fixture on bet365; on a score increase sends `BET365_GOAL` |
+| `betano-watch.js` | `https://*.betano.ng/*`, `*.betano.com` | Reads live score/clock on Betano live match pages; on score increase sends `BETANO_GOAL` |
+| `background.js` | service worker | Notification + focuses the football.com tab + relays `GOAL_ALERT` |
+| `content.js` | `https://www.football.com/*` | The FC FAST BET HUD; on `GOAL_ALERT` plays a tone, pulses, and pre-fills the bet (stage 1) |
+| `hud.css` | football.com | HUD styling |
+
+## Setup
+
+1. `chrome://extensions` → Developer mode → **Load unpacked** → this folder
+   (`football-goal-alert`). Do **not** also run `football-profit-cap` — both
+   inject a HUD on football.com.
+2. On **bet365**: open **In-Play** for the sport and pick the fixture
+   (e.g. Ice Hockey `#/IP/B17`, Football `#/IP/B1`). The **FC GOAL WATCHER**
+   badge appears bottom-right.
+   - Click **Pick match**, then click your fixture row (like football.com's
+     Pick Market). Or type the team names in **Match** and **Save**.
+3. On **football.com**: open the **same match**. In the HUD set:
+   - **Profit cap**, **Min/Max**, and the **Market** title (exact text), or use
+     **Pick Market**.
+   - **"On 365 goal, arm"** = on, choose side (**Home** / **Away** / **Scorer** / **Conceded**), and optionally check **auto-confirm** if you want the full sequence placed and confirmed automatically.
+4. Test with the badge's **Simulate goal** button.
+
+## What happens on a score change
+
+Notification + goal tone + football.com tab focused.
+- **When auto-confirm is OFF**: betslip is **pre-filled** (side selected, capped stake typed) → HUD shows **DANGEROUS**. You then press **`2`** (Place Bet) and **`3`/`6`** (Confirm).
+- **When auto-confirm is ON**: the extension automatically runs the full 3-stage sequence (**Attack → Dangerous → Confirm**) end-to-end without requiring manual keypresses.
+
+## Supported sports (verified on football.com, Oct 2026)
+
+The bet365 watcher reads any 2-team sport. What matters is whether football.com
+offers a **Home/Away "next scoring event"** market:
+
+| Sport | Home/Away goal market | Notes |
+|---|---|---|
+| Football | ✅ `1st Goal` / `2nd Goal` / `Next Goal` | Main tab; the intended flow |
+| Ice Hockey | ✅ `1st period - 1st goal` | **Periods** tab; Home / **None** / Away |
+| Basketball | ❌ | only `Winner (incl. OT)` / Over-Under |
+| American Football | ❌ | only `Winner (incl. OT)` |
+
+For sports without a goal market, you can only bind `Winner` / `1X2`, which
+re-arms on every score — not a goal bet.
+
+> Live markets are **suspended/hidden during breaks** (e.g. hockey intermission),
+> and outcome buttons only render after a market is **expanded**. Bind the exact
+> live title, or use Pick Market.
+
+## Controls (football.com HUD)
+
+- `1`/`4` attack Home/Away · `2`/`5` Dangerous · `3`/`6` Goal · `0`/`Esc` reset.
+- `h`/`a` one-shot sequence. `GOAL auto-confirms` affects only those one-shots.
+- Watcher badge: **Match** + **Poll ms** + **watch** + **Save** + **Simulate goal** + **Pick match**.
+
+## Aux market and order feedback
+
+Open the second live game in another football.com tab. On its HUD, click
+**Pick Aux**, then the exact outcome. The aux pick stays saved across tabs and
+reloads until **Clear Aux** is used. With API direct enabled, each Home/Away
+signal sends the active pick and aux pick as one two-game ticket with one
+stake. The active game's odds determine that stake. If the aux outcome is
+unavailable, the active game is sent alone and a warning toast appears.
+
+Toasts show when an order is being prepared, sent, placed, rejected, or
+blocked. A **SLOW?** badge and toast ask the user to test an account after two
+consecutive order responses of at least 3 seconds or one of at least 6
+seconds. Three responses under 2 seconds clear the badge. A follower account
+also alerts the sync master. These times show observed order delay; they do
+not identify its cause. DOM submit mode is blocked while an aux pick is active.
+
+## Caveats
+
+- **No match cross-check**: it arms whatever market is bound on football.com, so
+  keep the same match on both sites.
+- **bet365 selectors** are the in-play `ovm-` classes (`.ovm-Fixture`,
+  `.ovm-ScorePill`, `[class*="TeamName"]`, `[class*="InPlayTimer"]`); the badge
+  has a fallback selector field in case bet365's class names change.
+- This tool drives **real bets with real money**. Use at your own risk.

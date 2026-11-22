@@ -1,0 +1,109 @@
+{
+  "manifest_version": 3,
+  "name": "FC Goal Alert - 365/Betano → football.com",
+  "version": "1.0.3",
+  "description": "Watches bet365 or Betano live matches for goals via WebSocket/push deltas, alerting + arming football.com at T+0ms.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "alarms",
+    "browsingData"
+  ],
+  "host_permissions": [
+    "https://*.bet365.com/*",
+    "https://www.football.com/*",
+    "https://football.com/*",
+    "https://*.betano.ng/*",
+    "https://betano.ng/*",
+    "https://*.betano.com/*",
+    "https://betano.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.football.com/*",
+        "https://football.com/*",
+        "https://*.football.com/*"
+      ],
+      "js": [
+        "fc-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://www.football.com/*",
+        "https://football.com/*",
+        "https://*.football.com/*"
+      ],
+      "js": [
+        "native-relay.js",
+        "sync-client.js",
+        "auth-client.js",
+        "content.js"
+      ],
+      "css": [
+        "hud.css"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://*.bet365.com/*"
+      ],
+      "js": [
+        "bet365-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://*.bet365.com/*"
+      ],
+      "js": [
+        "bet365-watch.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://*.betano.ng/*",
+        "https://betano.ng/*",
+        "https://*.betano.com/*",
+        "https://betano.com/*"
+      ],
+      "js": [
+        "betano-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://*.betano.ng/*",
+        "https://betano.ng/*",
+        "https://*.betano.com/*",
+        "https://betano.com/*"
+      ],
+      "js": [
+        "native-relay.js",
+        "betano-watch.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

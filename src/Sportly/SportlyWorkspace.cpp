@@ -1185,6 +1185,7 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
                 HookPanel(raw);
                 m_agentHost.Attach(panelId, raw->webView.get(), WideToUtf8(label), WideToUtf8(site),
                                    WideToUtf8(targetUrl));
+                bool navigateAfterExtension = false;
                 if (m_settings.loadEngineExtension && site != L"adhoc") {
                     std::wstring root = ExtensionLoader::GetSportlyRoot();
                     std::wstring extPath;
@@ -1210,23 +1211,32 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
                         if (SUCCEEDED(raw->webView->QueryInterface(IID_PPV_ARGS(&wv13))) && wv13 &&
                             SUCCEEDED(wv13->get_Profile(&profile)) && profile &&
                             SUCCEEDED(profile->QueryInterface(IID_PPV_ARGS(&profile7))) && profile7) {
-                            profile7->AddBrowserExtension(
+                            auto navigationView = raw->webView;
+                            std::wstring navigationUrl = targetUrl;
+                            HRESULT installHr = profile7->AddBrowserExtension(
                                 extPath.c_str(),
                                 Callback<ICoreWebView2ProfileAddBrowserExtensionCompletedHandler>(
-                                    [](HRESULT hr, ICoreWebView2BrowserExtension* ext) -> HRESULT {
+                                    [navigationView, navigationUrl](HRESULT hr, ICoreWebView2BrowserExtension* ext) -> HRESULT {
                                         if (FAILED(hr) || !ext) {
                                             Log("SportlyWorkspace: engine extension install failed hr=" + std::to_string(hr));
                                         } else {
                                             Log("SportlyWorkspace: engine extension installed");
                                         }
+                                        // The first navigation must happen after installation, so
+                                        // content scripts are available on the first game page load.
+                                        navigationView->Navigate(navigationUrl.c_str());
                                         return S_OK;
                                     }
                                 ).Get());
+                            navigateAfterExtension = SUCCEEDED(installHr);
+                            if (FAILED(installHr)) {
+                                Log("SportlyWorkspace: engine extension install request failed hr=" + std::to_string(installHr));
+                            }
                         }
                     }
                 }
 
-                raw->webView->Navigate(targetUrl.c_str());
+                if (!navigateAfterExtension) raw->webView->Navigate(targetUrl.c_str());
                 Layout();
                 SendUiState();
                 if (onDone) onDone(true);
