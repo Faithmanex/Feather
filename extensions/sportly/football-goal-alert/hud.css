@@ -188,13 +188,14 @@
   background: #232039; color: #e6e9f2; border: 1px solid #46416b;
   border-radius: 8px; padding: 4px 6px; font-size: 11px; cursor: pointer;
 }
-#fpc-pick, #fpc-pickhome, #fpc-pickaway {
+#fpc-pick, #fpc-pickoption, #fpc-pickhome, #fpc-pickaway, #fpc-pickaux, #fpc-clearaux {
   border: 1px solid #46416b; background: #232039; color: #e6e9f2;
   border-radius: 8px; padding: 5px 9px; font-size: 11px; cursor: pointer;
   transition: all 0.15s ease;
 }
-#fpc-pick:hover, #fpc-pickhome:hover, #fpc-pickaway:hover { border-color: #9ff611; }
-#fpc-pick.picking, #fpc-pickhome.picking, #fpc-pickaway.picking {
+#fpc-pickaux, #fpc-clearaux { flex: 1 1 0; min-width: 0; box-sizing: border-box; }
+#fpc-pick:hover, #fpc-pickoption:hover, #fpc-pickhome:hover, #fpc-pickaway:hover, #fpc-pickaux:hover, #fpc-clearaux:hover { border-color: #9ff611; }
+#fpc-pick.picking, #fpc-pickoption.picking, #fpc-pickhome.picking, #fpc-pickaway.picking, #fpc-pickaux.picking {
   background: #7f1d1d !important;
   border-color: #ef4444 !important;
   color: #fecaca !important;
@@ -540,7 +541,7 @@
     flex-shrink: 0 !important;
   }
 
-  #fpc-pick, #fpc-pickoption, #fpc-pickhome, #fpc-pickaway {
+  #fpc-pick, #fpc-pickoption, #fpc-pickhome, #fpc-pickaway, #fpc-pickaux, #fpc-clearaux {
     min-height: 40px !important;
     font-size: 12px !important;
     font-weight: 700 !important;

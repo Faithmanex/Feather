@@ -8,7 +8,7 @@
     const inst = q.get("inst") || q.get("run") || q.get("instance");
     if (inst) sessionStorage.setItem("sbfb_instance_id", inst);
     const role = q.get("sync_role") || q.get("role");
-    if (role) sessionStorage.setItem("sbfb_sync_role", role);
+    if (role && sessionStorage.getItem("sbfb_sync_role_manual") !== "1") sessionStorage.setItem("sbfb_sync_role", role);
     const mult = q.get("multiplier") || q.get("sync_multiplier");
     if (mult) sessionStorage.setItem("sbfb_sync_multiplier", mult);
     const hub = q.get("sync_hub") || q.get("hub");

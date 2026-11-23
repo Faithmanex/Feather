@@ -539,7 +539,7 @@
       syncRoleSel.value = S.syncRole || "follower";
       syncRoleSel.addEventListener("change", () => {
         S.syncRole = syncRoleSel.value;
-        try { sessionStorage.setItem("sbfb_sync_role", S.syncRole); } catch (_) {}
+        try { sessionStorage.setItem("sbfb_sync_role", S.syncRole); sessionStorage.setItem("sbfb_sync_role_manual", "1"); } catch (_) {}
         if (S.syncRole !== "follower") mirrorGen++;
         if (S.syncClient) S.syncClient.setRole(S.syncRole);
         log(`Multi-Sync role set to: ${S.syncRole.toUpperCase()}`);
@@ -1163,8 +1163,9 @@
           badge.textContent = "";
         }
       } else {
-        badge.style.display = "none";
-        badge.textContent = "";
+        badge.style.display = S.syncRole === "independent" ? "none" : "";
+        badge.className = "disconnected";
+        badge.textContent = S.syncRole === "independent" ? "" : `${S.syncRole.toUpperCase()} · ${S.syncStatus === "CONNECTING" ? "CONNECTING" : "HUB OFFLINE"}`;
       }
     }
 
@@ -1756,7 +1757,7 @@
   };
 
   SB.enterPickMode = function enterPickMode(side) {
-    if (picking) { SB.cancelPickMode(); if (picking === side) return; }
+    if (picking) { const previous = picking; SB.cancelPickMode(); if (previous === side) return; }
     picking = side;
     const btn = SB.pickButton(side); if (btn) { btn.textContent = "Cancel"; btn.classList.add("picking"); }
     document.body.style.cursor = "crosshair";
@@ -1813,18 +1814,14 @@
           index: outcomeBtns(card).indexOf(cell), odds: btnOdds(cell) };
         const resolved = typeof SB.apiAuxSelection === "function" ? await SB.apiAuxSelection(desc) : null;
         if (picking !== "aux") return;
-        if (!resolved) {
-          flashAlert("Aux outcome is unavailable — pick a live option", "amber");
-          return;
-        }
         const fixture = (document.title || "").replace(/\s*[-|]\s*SportyBet.*$/i, "").trim();
-        S.auxPick = { ...desc, marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier,
+        S.auxPick = { ...desc, ...(resolved ? { marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier } : {}),
           fixture: /^sportybet$/i.test(fixture) ? "" : fixture };
         S.auxReady = true;
         try { chrome.storage.local.set({ sbfbAuxPick: S.auxPick }); } catch (_) {}
         SB.renderAuxInfo();
         flashAlert(`AUX PICKED: ${title} · ${label}`, "green");
-        if (typeof SB.toast === "function") SB.toast(`Aux saved: ${title} · ${label}`, "success");
+        if (typeof SB.toast === "function") SB.toast(resolved ? `Aux saved: ${title} · ${label}` : `Aux saved: ${title} · ${label} (checked when sent)`, "success");
       } else if (picking === "both") {
         S.cfg.marketTitle = title;
         S.cfg.marketKey = key;

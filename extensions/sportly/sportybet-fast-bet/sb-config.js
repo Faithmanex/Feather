@@ -127,10 +127,12 @@
     syncRole: (() => {
       try {
         const p = new URLSearchParams(window.location.search);
-        const r = p.get("sync_role") || p.get("role");
-        if (r && (r === "master" || r === "follower" || r === "independent")) return r;
         const saved = typeof sessionStorage !== "undefined" && sessionStorage.getItem("sbfb_sync_role");
-        if (saved && (saved === "master" || saved === "follower" || saved === "independent")) return saved;
+        const valid = r => r === "master" || r === "follower" || r === "independent";
+        if (sessionStorage.getItem("sbfb_sync_role_manual") === "1" && valid(saved)) return saved;
+        const r = p.get("sync_role") || p.get("role");
+        if (valid(r)) return r;
+        if (valid(saved)) return saved;
         const inst = p.get("inst") || p.get("run") || (typeof sessionStorage !== "undefined" && sessionStorage.getItem("sbfb_instance_id")) || "";
         if (inst.endsWith("1") || inst.includes("run1") || inst.includes("inst-1")) return "master";
       } catch (_) {}

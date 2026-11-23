@@ -64,7 +64,8 @@ re-arms on every score — not a goal bet.
 ## Aux market and order feedback
 
 Open the second live game in another football.com tab. On its HUD, click
-**Pick Aux**, then the exact outcome. The aux pick stays saved across tabs and
+**Pick Aux**, then one exact outcome from another game, including a game that
+has not started. The aux pick stays saved across tabs and
 reloads until **Clear Aux** is used. With API direct enabled, each Home/Away
 signal sends the active pick and aux pick as one two-game ticket with one
 stake. The active game's odds determine that stake. If the aux outcome is

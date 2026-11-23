@@ -103,10 +103,12 @@
     syncRole: (() => {
       try {
         const p = new URLSearchParams(window.location.search);
-        const r = p.get("sync_role") || p.get("role");
-        if (r && (r === "master" || r === "follower" || r === "independent")) return r;
         const saved = typeof sessionStorage !== "undefined" && (sessionStorage.getItem("fpc_sync_role") || sessionStorage.getItem("sbfb_sync_role"));
-        if (saved && (saved === "master" || saved === "follower" || saved === "independent")) return saved;
+        const valid = r => r === "master" || r === "follower" || r === "independent";
+        if (sessionStorage.getItem("fpc_sync_role_manual") === "1" && valid(saved)) return saved;
+        const r = p.get("sync_role") || p.get("role");
+        if (valid(r)) return r;
+        if (valid(saved)) return saved;
         const inst = p.get("inst") || p.get("run") || (typeof sessionStorage !== "undefined" && (sessionStorage.getItem("fpc_instance_id") || sessionStorage.getItem("sbfb_instance_id"))) || "";
         if (inst.endsWith("1") || inst.includes("run1") || inst.includes("inst-1")) return "master";
       } catch (_) {}
@@ -2622,7 +2624,7 @@
       syncRoleSel.value = S.syncRole;
       syncRoleSel.addEventListener("change", () => {
         S.syncRole = syncRoleSel.value;
-        try { sessionStorage.setItem("fpc_sync_role", S.syncRole); } catch (_) {}
+        try { sessionStorage.setItem("fpc_sync_role", S.syncRole); sessionStorage.setItem("fpc_sync_role_manual", "1"); } catch (_) {}
         log(`Multi-Sync role set to: ${S.syncRole.toUpperCase()}`);
         if (S.syncClient) S.syncClient.setRole(S.syncRole);
         updateSyncHud();
@@ -3334,7 +3336,7 @@
   }
 
   function enterPickMode(side) {
-    if (picking) { cancelPickMode(); if (picking === side) return; }
+    if (picking) { const previous = picking; cancelPickMode(); if (previous === side) return; }
     picking = side;
     const btn = pickButton(side);
     if (btn) { btn.textContent = "Cancel"; btn.classList.add("picking"); }
@@ -3378,14 +3380,13 @@
             marketKey: single.getAttribute("market-key") || single.getAttribute("data-market-id") || "" };
           const resolved = await apiAuxSelection(candidate).catch(() => null);
           if (picking !== "aux") return;
-          if (!resolved) { toast("Aux outcome is unavailable — pick a live option", "warning"); return; }
           const fixture = (document.title || "").replace(/\s*[-|]\s*football\.com.*$/i, "").trim();
-          S.auxPick = { ...candidate, marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier,
+          S.auxPick = { ...candidate, ...(resolved ? { marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier } : {}),
             fixture: /^football\.com$/i.test(fixture) ? "" : fixture };
           S.auxReady = true;
           try { chrome.storage.local.set({ fpcAuxPick: S.auxPick }); } catch (_) {}
           renderAuxInfo(); queueConfigBroadcast(true);
-          toast(`Aux saved: ${desc.marketTitle} · ${desc.label}`, "success");
+          toast(resolved ? `Aux saved: ${desc.marketTitle} · ${desc.label}` : `Aux saved: ${desc.marketTitle} · ${desc.label} (checked when sent)`, "success");
         } else if (picking === "single") {
           S.cfg.homePick = desc;
           S.cfg.awayPick = Object.assign({}, desc);
@@ -3563,8 +3564,9 @@
           badge.textContent = "";
         }
       } else {
-        badge.style.display = "none";
-        badge.textContent = "";
+        badge.style.display = S.syncRole === "independent" ? "none" : "";
+        badge.className = "disconnected";
+        badge.textContent = S.syncRole === "independent" ? "" : `${S.syncRole.toUpperCase()} · ${S.syncStatus === "CONNECTING" ? "CONNECTING" : "HUB OFFLINE"}`;
       }
     }
 
@@ -4141,20 +4143,22 @@
     return m ? String(m[0]).replace(/^\/+|\/+$/g, "") : "";
   }
 
-  async function apiEvent(eventId) {
+  async function apiEvent(eventId, includePrematch = false) {
     if (!eventId) return null;
-    try {
-      const res = await fetch(`/api/ng/factsCenter/event?productId=1&eventId=${encodeURIComponent(eventId)}&_t=${Date.now()}`, {
-        credentials: "include",
-        headers: API_HDRS
-      });
-      const j = await res.json().catch(() => null);
-      if (j && j.bizCode === 10000 && j.data && j.data.eventId) {
-        if (j.data.sport && j.data.sport.id) S._apiSport = j.data.sport.id;
-        S._apiEvId = eventId;
-        return j.data;
-      }
-    } catch (_) {}
+    for (const productId of includePrematch ? [1, 3, 2] : [1]) {
+      try {
+        const res = await fetch(`/api/ng/factsCenter/event?productId=${productId}&eventId=${encodeURIComponent(eventId)}&_t=${Date.now()}`, {
+          credentials: "include",
+          headers: API_HDRS
+        });
+        const j = await res.json().catch(() => null);
+        if (j && j.bizCode === 10000 && j.data && j.data.eventId && Array.isArray(j.data.markets) && j.data.markets.length) {
+          if (j.data.sport && j.data.sport.id) S._apiSport = j.data.sport.id;
+          S._apiEvId = eventId;
+          return { ...j.data, _sportlyProductId: productId };
+        }
+      } catch (_) {}
+    }
 
     const once = (sid) => fetch(`/api/ng/factsCenter/wapConfigurableIndexLiveEvents?sportId=${encodeURIComponent(sid)}`, { credentials: "include", headers: API_HDRS })
       .then((r) => r.json())
@@ -4320,7 +4324,7 @@
 
   async function apiAuxSelection(desc) {
     if (!desc || !desc.eventId || !desc.marketTitle || !desc.label) return null;
-    const ev = await apiEvent(desc.eventId);
+    const ev = await apiEvent(desc.eventId, true);
     if (!ev || !Array.isArray(ev.markets)) return null;
     const keyId = desc.marketId || (String(desc.marketKey || "").match(/(?:market-)?(\d+)/) || [])[1];
     const markets = ev.markets.filter(m => titleMatches(m.desc, desc.marketTitle)
@@ -4343,7 +4347,7 @@
     if (!outcome || !(Number(outcome.odds) > 1)) return null;
     return {
       eventId: desc.eventId, marketId: String(market.id), outcomeId: String(outcome.id),
-      product: market.product || 1, sport: (ev.sport && ev.sport.id) || "sr:sport:1",
+      product: market.product || ev.product || ev.productId || ev._sportlyProductId || 1, sport: (ev.sport && ev.sport.id) || "sr:sport:1",
       specifier: market.specifier || "", odds: outcome.odds, probability: outcome.probability,
       market: market.desc, outcome: outcome.desc
     };

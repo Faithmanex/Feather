@@ -188,13 +188,14 @@
   background: #232039; color: #e6e9f2; border: 1px solid #46416b;
   border-radius: 8px; padding: 4px 6px; font-size: 11px; cursor: pointer;
 }
-#sbfb-pick, #sbfb-pickhome, #sbfb-pickaway {
+#sbfb-pick, #sbfb-pickoption, #sbfb-pickhome, #sbfb-pickaway, #sbfb-pickaux, #sbfb-clearaux {
   border: 1px solid #46416b; background: #232039; color: #e6e9f2;
   border-radius: 8px; padding: 5px 9px; font-size: 11px; cursor: pointer;
   transition: all 0.15s ease;
 }
-#sbfb-pick:hover, #sbfb-pickhome:hover, #sbfb-pickaway:hover { border-color: #9ff611; }
-#sbfb-pick.picking, #sbfb-pickhome.picking, #sbfb-pickaway.picking {
+#sbfb-pickaux, #sbfb-clearaux { flex: 1 1 0; min-width: 0; box-sizing: border-box; }
+#sbfb-pick:hover, #sbfb-pickoption:hover, #sbfb-pickhome:hover, #sbfb-pickaway:hover, #sbfb-pickaux:hover, #sbfb-clearaux:hover { border-color: #9ff611; }
+#sbfb-pick.picking, #sbfb-pickoption.picking, #sbfb-pickhome.picking, #sbfb-pickaway.picking, #sbfb-pickaux.picking {
   background: #7f1d1d !important;
   border-color: #ef4444 !important;
   color: #fecaca !important;
@@ -541,7 +542,7 @@
     flex-shrink: 0 !important;
   }
 
-  #sbfb-pick, #sbfb-pickoption, #sbfb-pickhome, #sbfb-pickaway {
+  #sbfb-pick, #sbfb-pickoption, #sbfb-pickhome, #sbfb-pickaway, #sbfb-pickaux, #sbfb-clearaux {
     min-height: 40px !important;
     font-size: 12px !important;
     font-weight: 700 !important;

@@ -55,7 +55,8 @@ Hotkeys: `1`/`4` attack Home/Away, `2`/`5` place bet, `3`/`6` confirm,
 ## Aux market (two-game ticket)
 
 Open the second live SportyBet game in another tab. On that game's HUD, click
-**Pick Aux**, then click the exact outcome to add. The selected game, market,
+**Pick Aux**, then click one exact outcome from another game, including a game
+that has not started. The selected game, market,
 and outcome appear under **Aux market** in every SportyBet tab. **Clear Aux**
 turns it off. The aux pick is saved across tab reloads.
 

@@ -26,6 +26,7 @@
       this._watchdogInterval = null;
       this.lastMessageTime = 0;
       this.connectedAt = 0;
+      this._hasAttemptedConnect = false;
       this.listeners = {
         action: [],
         clientList: [],
@@ -134,7 +135,10 @@
         return;
       }
 
-      this._emitStatus("CONNECTING");
+      // Keep the offline state visible during automatic retries instead of
+      // flashing between CONNECTING and DISCONNECTED every few seconds.
+      if (!this._hasAttemptedConnect) this._emitStatus("CONNECTING");
+      this._hasAttemptedConnect = true;
 
       try {
         console.debug(`[SyncClient] Connecting to Hub at: ${this.hubUrl} as ${this.role} (ID: ${this.instanceId})`);
@@ -363,6 +367,7 @@
     setRole(newRole) {
       if (newRole !== "master" && newRole !== "follower" && newRole !== "independent") return;
       this.role = newRole;
+      this._hasAttemptedConnect = false;
       try { sessionStorage.setItem("sbfb_sync_role", newRole); } catch (_) {}
       if (newRole === "independent") {
         this.destroy();

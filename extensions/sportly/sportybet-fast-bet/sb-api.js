@@ -55,20 +55,22 @@
   }
   SB.pageEventId = pageEventId;
 
-  async function apiEvent(eventId) {
+  async function apiEvent(eventId, includePrematch = false) {
     if (!eventId) return null;
-    try {
-      const res = await fetch(`/api/ng/factsCenter/event?productId=1&eventId=${encodeURIComponent(eventId)}&_t=${Date.now()}`, {
-        credentials: "include",
-        headers: API_HDRS
-      });
-      const j = await res.json().catch(() => null);
-      if (j && j.bizCode === 10000 && j.data && j.data.eventId) {
-        if (j.data.sport && j.data.sport.id) S._apiSport = j.data.sport.id;
-        S._apiEvId = eventId;
-        return j.data;
-      }
-    } catch (_) {}
+    for (const productId of includePrematch ? [1, 3, 2] : [1]) {
+      try {
+        const res = await fetch(`/api/ng/factsCenter/event?productId=${productId}&eventId=${encodeURIComponent(eventId)}&_t=${Date.now()}`, {
+          credentials: "include",
+          headers: API_HDRS
+        });
+        const j = await res.json().catch(() => null);
+        if (j && j.bizCode === 10000 && j.data && j.data.eventId && Array.isArray(j.data.markets) && j.data.markets.length) {
+          if (j.data.sport && j.data.sport.id) S._apiSport = j.data.sport.id;
+          S._apiEvId = eventId;
+          return { ...j.data, _sportlyProductId: productId };
+        }
+      } catch (_) {}
+    }
 
     const once = (sid) => fetch(`/api/ng/factsCenter/wapConfigurableIndexLiveEvents?sportId=${encodeURIComponent(sid)}`, { credentials: "include", headers: API_HDRS })
       .then((r) => r.json())
@@ -244,11 +246,12 @@
     };
   };
 
-  // Resolve the saved aux descriptor against the other game's live event data.
+  // Resolve the saved aux descriptor against the other game's event data,
+  // including pre-match markets when the other game has not started.
   // Never substitute a different market or outcome when that pick disappears.
   SB.apiAuxSelection = async function apiAuxSelection(desc) {
     if (!desc || !desc.eventId || !desc.marketTitle || !desc.label) return null;
-    const ev = await apiEvent(desc.eventId);
+    const ev = await apiEvent(desc.eventId, true);
     if (!ev || !Array.isArray(ev.markets)) return null;
     const keyId = desc.marketId || (String(desc.marketKey || "").match(/(?:market-)?(\d+)/) || [])[1];
     const markets = ev.markets.filter(m => titleMatches(m.desc, desc.marketTitle)
@@ -276,7 +279,7 @@
     if (!outcome || !(Number(outcome.odds) > 1)) return null;
     return {
       eventId: desc.eventId, marketId: String(market.id), outcomeId: String(outcome.id),
-      product: market.product || 1, sport: (ev.sport && ev.sport.id) || "sr:sport:1",
+      product: market.product || ev.product || ev.productId || ev._sportlyProductId || 1, sport: (ev.sport && ev.sport.id) || "sr:sport:1",
       specifier: market.specifier || "", odds: outcome.odds, probability: outcome.probability,
       market: market.desc, outcome: outcome.desc
     };

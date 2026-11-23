@@ -10,6 +10,7 @@ function section(start, end) {
   return source.slice(a, b);
 }
 const ticketCode = section('  function orderTicket(team, pick, stake)', '  function pageEventId()');
+const eventCode = section('  async function apiEvent(eventId', '  async function apiSelection(team)');
 const auxCode = section('  async function apiAuxSelection(desc)', '  function savedAuxPick()');
 const orderCode = section('  async function apiOrder(team)', '  // ---------- Keyboard hotkeys ----------');
 const speedCode = section('  const orderNow = () =>', '  async function apiOrder(team)');
@@ -62,6 +63,22 @@ function baseContext() {
   const desc = { eventId: aux.eventId, marketTitle: 'Match Result', marketId: '1', outcomeId: 'away', label: 'Away' };
   assert.equal((await lookup.apiAuxSelection(desc)).outcomeId, 'away');
   assert.equal(await lookup.apiAuxSelection({ ...desc, outcomeId: 'removed' }), null);
+
+  const prematchCalls = [];
+  const prematch = { Date, encodeURIComponent, API_HDRS: {}, S: {}, titleMatches: (a, b) => a === b,
+    fetch: async url => {
+      prematchCalls.push(url);
+      return { json: async () => url.includes('productId=3')
+        ? { bizCode: 10000, data: { eventId: aux.eventId, sport: { id: 'sr:sport:1' }, markets: [
+          { id: 1, desc: 'Match Result', outcomes: [{ id: 'away', desc: 'Away', odds: '2.20' }] }
+        ] } } : { bizCode: 10001, data: null } };
+    } };
+  vm.createContext(prematch);
+  vm.runInContext(eventCode + auxCode, prematch);
+  const prematchAux = await prematch.apiAuxSelection({ ...desc, marketId: undefined, outcomeId: undefined });
+  assert.equal(prematchAux.outcomeId, 'away');
+  assert.equal(prematchAux.product, 3);
+  assert(prematchCalls.some(url => url.includes('productId=3')));
 
   const speed = { Date, Number, Math, performance, S: { _orderLatencies: [], _slowAccountAlertAt: 0, slowAccountWarning: null, syncRole: 'independent' },
     messages: [], toast(message, kind) { speed.messages.push({ message, kind }); }, log() {}, renderHud() {} };
