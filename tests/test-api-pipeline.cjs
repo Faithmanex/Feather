@@ -154,7 +154,14 @@ function harness(fetch) {
   assert.equal(combined.ticket.bets.length,1,'one combined bet');
   assert.equal(combined.ticket.bets[0].stake.value,120000,'the stake is applied once to the combined bet');
   assert.deepEqual(Array.from(combined.ticket.bets[0].selectedSystems),[2]);
-  assert.deepEqual(Array.from(combined.ticket.bets[0].selectionRefs,x=>x.selectionIndex),[0,1]);
+  assert.equal(combined.orderType,2,'combined ticket uses SportyBet Multiple order type');
+  assert(!Object.hasOwn(combined.ticket.bets[0],'selectionRefs'),'Multiple bet does not carry Single selection refs');
+  assert.equal(combined.subBizType,2,'two live selections use live sub-business type');
+  const mixed=aux.SB.orderTicket('home',[mainPick,{...otherPick,product:3}],12);
+  assert.equal(mixed.subBizType,3,'live plus prematch uses mixed sub-business type');
+  const single=aux.SB.orderTicket('home',mainPick,12);
+  assert.equal(single.orderType,1);
+  assert.deepEqual(Array.from(single.ticket.bets[0].selectionRefs,x=>x.selectionIndex),[0]);
   assert.throws(()=>aux.SB.orderTicket('home',[mainPick,mainPick],12),/distinct games/);
   aux.SB.apiSelection=async()=>mainPick;
   aux.SB.savedAuxPick=async()=>({eventId:otherPick.eventId,marketTitle:'Match Result',label:'Away'});

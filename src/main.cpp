@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <shellapi.h>
 #include <string>
 #include <memory>
 #include <filesystem>
@@ -46,6 +47,29 @@ std::unique_ptr<Feather::SportlyWorkspace> g_workspace;
  *
  * Resolved dynamically so the build does not depend on a newer SDK header.
  */
+void ConfigureVpsOnFirstRemoteLaunch(const std::filesystem::path& baseDir) {
+    if (!GetSystemMetrics(SM_REMOTESESSION)) return;
+    DWORD disconnected = 1, reset = 1;
+    DWORD size = sizeof(DWORD);
+    const wchar_t* key = L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services";
+    bool disconnectSet = RegGetValueW(HKEY_LOCAL_MACHINE, key, L"MaxDisconnectionTime",
+        RRF_RT_REG_DWORD, nullptr, &disconnected, &size) == ERROR_SUCCESS && disconnected == 0;
+    size = sizeof(DWORD);
+    bool resetSet = RegGetValueW(HKEY_LOCAL_MACHINE, key, L"fResetBroken",
+        RRF_RT_REG_DWORD, nullptr, &reset, &size) == ERROR_SUCCESS && reset == 0;
+    if (disconnectSet && resetSet) return;
+    auto script = baseDir / L"scripts" / L"setup-vps.ps1";
+    if (!std::filesystem::exists(script)) {
+        Feather::Log("VPS setup script missing; package scripts/setup-vps.ps1 with the app");
+        return;
+    }
+    std::wstring args = L"-NoProfile -ExecutionPolicy Bypass -File \"" + script.wstring() +
+                        L"\" -Mode Apply";
+    auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"runas", L"powershell.exe",
+                                                         args.c_str(), baseDir.c_str(), SW_HIDE));
+    Feather::Log(result > 32 ? "VPS setup launched" : "VPS setup requires administrator approval or was declined");
+}
+
 void EnableDpiAwareness() {
     using SetDpiContextFn = BOOL(WINAPI*)(HANDLE);
     if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
@@ -116,6 +140,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR /*l
     std::filesystem::path baseDir = std::filesystem::path(exePath).parent_path();
     if (baseDir.filename() == L"build") baseDir = baseDir.parent_path();
     SetCurrentDirectoryW(baseDir.c_str());
+    ConfigureVpsOnFirstRemoteLaunch(baseDir);
 
     auto store = std::make_shared<Feather::SqliteStore>();
     store->Open((baseDir / L"feather_store.db").wstring());

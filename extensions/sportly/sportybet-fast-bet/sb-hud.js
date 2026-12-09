@@ -9,6 +9,16 @@
   const SB = window.SportlySB = window.SportlySB || {};
   const { $, $$, S, SEL, DEFAULTS, vis, log, isOwnUi, playAlertTone, flashAlert, cardTitle, marketKeyOf, btnLabel, btnOdds, outcomeBtns, isBtnActive, resolveOutcomeBtns, calcStake, restake, cancelFlow, dismissConfirmModal, confirmModalOpen, getConfirmButton, getConfirmCancelButton, getPlaceBetButton, selectionCount, ensureSlipExpanded, stakeShown, typeStake, stageDangerous, stageGoal, stageAttack, strikeDangerousAndGoal, autoPreArmIfTabRole, bindMarket, isDesktop, marketCards, waitUntil, sleep } = SB;
 
+  // Register on every injected copy, not just the one that created the HUD:
+  // ensureHud() reuses an existing #sbfb-hud without wiring it, so a second
+  // content script would otherwise keep its old log lines.
+  try {
+    document.addEventListener("sportly:log-clear", () => {
+      S.logLines.length = 0;
+      renderHud();
+    });
+  } catch (_) {}
+
   function clampHudToViewport(h) {
     if (!h || !h.isConnected) return;
     if (window.innerWidth <= 680 && !S._mobileDragged) {
@@ -301,8 +311,16 @@
         </div>
         <div class="sbfb-row"><label>Aux market</label><span id="sbfb-auxshow" style="font-size:11px;color:#94a3b8;flex:1;word-break:break-word;">Off</span></div>
         <div class="sbfb-foot"><button id="sbfb-pickaux" title="On the other game's tab, click this and then its outcome">Pick Aux</button><button id="sbfb-clearaux">Clear Aux</button></div>
+        <div class="sbfb-foot"><label><input type="checkbox" id="sbfb-auxfallback"> Place single if aux unavailable</label></div>
         <div class="sbfb-foot"><label><input type="checkbox" id="sbfb-autoconfirm"> One-shot auto-confirm (1-2-3 / 4-5-6)</label></div>
         <div class="sbfb-foot"><label class="sbfb-danger"><input type="checkbox" id="sbfb-arm-autoconfirm"> Auto-place on goal (real bet)</label></div>
+        <div class="sbfb-section">Rebet</div>
+        <div class="sbfb-foot">
+          <label><input type="checkbox" id="sbfb-rebet"> Auto-rebet</label>
+          <label>Max</label><input id="sbfb-maxrebet" type="number" min="1" step="1" inputmode="numeric" style="flex:0 0 44px">
+          <label>Min bal. ₦</label><input id="sbfb-floor" type="number" min="0" step="1" inputmode="numeric" style="flex:0 0 60px">
+        </div>
+        <div class="sbfb-foot"><label>Rebet sel</label><input id="sbfb-rebetsel" type="text" placeholder="(auto) CSS selector"></div>
         <details class="sbfb-adv">
           <summary>Advanced settings</summary>
           <div class="sbfb-adv-body">
@@ -333,13 +351,6 @@
             </div>
             <div class="sbfb-foot"><label><input type="checkbox" id="sbfb-invert"> Invert Home/Away</label></div>
             <div class="sbfb-foot"><button id="sbfb-sim">Simulate goal</button></div>
-            <div class="sbfb-section">Rebet</div>
-            <div class="sbfb-foot">
-              <label><input type="checkbox" id="sbfb-rebet"> Auto-rebet</label>
-              <label>Max</label><input id="sbfb-maxrebet" type="number" min="1" step="1" inputmode="numeric" style="flex:0 0 44px">
-              <label>Min bal. ₦</label><input id="sbfb-floor" type="number" min="0" step="1" inputmode="numeric" style="flex:0 0 60px">
-            </div>
-            <div class="sbfb-foot"><label>Rebet sel</label><input id="sbfb-rebetsel" type="text" placeholder="(auto) CSS selector"></div>
             <div class="sbfb-section">Account & Subscription</div>
             <div id="sbfb-account-section" style="padding:6px 8px; background:#0f172a; border-radius:4px; font-size:11px; margin-bottom:6px;">
               <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
@@ -421,6 +432,7 @@
     setCheck("#sbfb-focus", S.cfg.focusTab);
     setCheck("#sbfb-invert", S.cfg.invertTeams);
     setCheck("#sbfb-picksingle", S.cfg.pickMode === "single");
+    setCheck("#sbfb-auxfallback", S.cfg.auxFallbackSingle);
     setCheck("#sbfb-rebet", S.cfg.rebetEnabled);
     setVal("#sbfb-maxrebet", S.cfg.maxRebets);
     setVal("#sbfb-floor", S.cfg.floorBalance);
@@ -731,6 +743,15 @@
       log("Aux market cleared");
       if (typeof SB.toast === "function") SB.toast("Aux market cleared", "info");
     });
+    const auxFallbackCb = h.querySelector("#sbfb-auxfallback");
+    if (auxFallbackCb) {
+      auxFallbackCb.checked = !!S.cfg.auxFallbackSingle;
+      auxFallbackCb.addEventListener("change", () => {
+        S.cfg.auxFallbackSingle = auxFallbackCb.checked;
+        saveCfg();
+        log(auxFallbackCb.checked ? "Aux fallback on: single is sent if the aux leg is unavailable" : "Aux fallback off: an unresolvable aux leg blocks the order");
+      });
+    }
     try {
       chrome.storage.local.get({ sbfbAuxPick: null }, r => {
         if (chrome.runtime && chrome.runtime.lastError) return;
@@ -936,6 +957,10 @@
     if (logClear) {
       logClear.addEventListener("click", () => {
         S.logLines.length = 0;
+        // A stale duplicate content-script instance would otherwise keep its
+        // own copy and repaint the log seconds later. The DOM event crosses
+        // isolated worlds, so every instance clears its buffer.
+        try { document.dispatchEvent(new CustomEvent("sportly:log-clear")); } catch (_) {}
         renderHud();
       });
     }

@@ -64,7 +64,7 @@ struct SportlyPanel {
 };
 
 struct SportlySettings {
-    bool syncScroll{true};
+    bool syncScroll{false};
     bool directBet{true};
     bool autoLogin{true};
     bool loadEngineExtension{true};
@@ -72,6 +72,9 @@ struct SportlySettings {
     // own cap in place (the HUD value wins); any other value overrides it.
     double maxStake{0.0};
     double minStake{0.0};
+    // Fixed net-profit target (NGN) pushed to every panel's HUD. 0 = leave each
+    // extension's own profit cap in place.
+    double profitCap{0.0};
     bool rebetEnabled{false};
     int resetIntervalMs{400};
     bool autoRebet{false};
@@ -125,6 +128,9 @@ private:
     std::string HandleAgentCommand(const std::string& cmd, const std::string& argsJson);
     void ToggleAgentPanel();
     void RunAgentSelfTest();
+    void VpsTick();
+    void VpsResult(bool ok, const std::string& detail);
+    std::string BuildVpsJson();
 
     void LoadAccounts();
     void SavePanelSession();
@@ -156,6 +162,9 @@ private:
     void OnPanelNavigationCompleted(SportlyPanel* panel);
     void MaybeAutoLogin(SportlyPanel* panel);
     void ApplyRulesToPanel(SportlyPanel* panel);
+    // Tell the panel's page what WebView2 zoom it is being rendered at, so the
+    // injected extension HUD can counter-scale and stay readable.
+    void PushZoomToPanel(SportlyPanel* panel);
     void SyncScroll(SportlyPanel* source, double y);
 
     std::string BuildStateJson();
@@ -183,7 +192,7 @@ private:
     wil::com_ptr<ICoreWebView2Controller> m_agentController;
     wil::com_ptr<ICoreWebView2> m_agentWebView;
     AgentHost m_agentHost;
-    bool m_agentVisible{true};
+    bool m_agentVisible{false};
     int64_t m_nextAdhocPanel{-1};
 
     std::vector<SportlyAccount> m_accounts;
@@ -197,12 +206,26 @@ private:
     std::vector<int64_t> m_pendingOpenAccounts;
     std::unordered_map<int64_t, ULONGLONG> m_betSentAt;
     bool m_visible{false};
+    bool m_vpsRunning{false};
+    bool m_vpsAuto{false};
+    bool m_vpsPending{false};
+    bool m_vpsDisconnected{false};
+    int64_t m_vpsRunId{0};
+    int m_vpsSequence{0};
+    int m_vpsMinutes{60};
+    ULONGLONG m_vpsStarted{0};
+    ULONGLONG m_vpsPendingAt{0};
+    // Widths are user-resizable with the drag handles on the sidebar's right edge
+    // and the agent dock's left edge. Persisted; Layout() clamps them.
+    int m_sideWidth{kSidebarWidth};
+    int m_agentWidth{kAgentWidth};
     bool m_pendingOpenAll{false};
     bool m_sessionRestored{false};
     size_t m_restoringPanels{0};
 
     static constexpr UINT_PTR kLoginTimer = 1;
     static constexpr UINT_PTR kSelfTestTimer = 3;
+    static constexpr UINT_PTR kVpsTimer = 4;
 
     static constexpr int kTopBarHeight = 96;
     static constexpr int kSidebarWidth = 344;

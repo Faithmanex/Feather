@@ -361,3 +361,32 @@ button.stop.hidden {
 .composer textarea:focus {
   outline: 1px solid #2b3d51;
 }
+
+/* Resize handle on the dock's left edge: drag left to widen the agent panel. */
+#grabDock {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  z-index: 9999;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+#grabDock::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.1);
+  transition: background 0.12s ease;
+}
+#grabDock:hover::after,
+#grabDock.active::after,
+#grabDock:focus-visible::after {
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.65);
+}

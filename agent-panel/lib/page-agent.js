@@ -55,7 +55,13 @@
   const INSTANCE = Math.random().toString(36).slice(2, 10);
 
   const norm = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
-  const frames = () => new Promise((r) => requestAnimationFrame(() => r()));
+  // Rendering can stop when an RDP client disconnects. Never wait indefinitely.
+  const frames = () => new Promise((resolve) => {
+    let frame;
+    const finish = () => { clearTimeout(timer); cancelAnimationFrame(frame); resolve(); };
+    const timer = setTimeout(finish, 100);
+    frame = requestAnimationFrame(finish);
+  });
 
   function isVisible(el) {
     if (!el.isConnected) return false;

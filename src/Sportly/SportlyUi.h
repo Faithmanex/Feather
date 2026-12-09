@@ -101,6 +101,9 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
     padding:9px 11px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:7px}
   .card>h3 .count{margin-left:auto;background:#1a2634;border-radius:999px;padding:1px 7px;
     font-size:10px;color:var(--text)}
+  .card>h3 .hbtn{margin-left:6px;padding:2px 8px;font-size:10px;font-weight:700;letter-spacing:.04em;
+    text-transform:none;border-radius:6px;background:transparent;color:#9fb0c4}
+  .card>h3 .hbtn:hover{background:#2a1414;border-color:#4a2323;color:#ffb4b4}
   .card .body{padding:9px 10px;display:flex;flex-direction:column;gap:7px}
   .empty{padding:16px 12px;color:var(--muted);text-align:center;font-size:12px;line-height:1.6}
   .item{border:1px solid var(--line);background:#0c141d;border-radius:8px;padding:8px 9px;
@@ -116,9 +119,25 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
   .itemTop .spacer{flex:1}
   .itemActions{display:flex;gap:5px;flex-wrap:wrap}
   .itemActions button{padding:4px 8px;font-size:11px;border-radius:6px}
-  .kv{display:grid;grid-template-columns:78px 1fr;gap:4px 8px;font-size:12px}
-  .kv dt{color:var(--muted)}
-  .kv dd{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .itemActions button.green{flex:1}
+  .itemActions button.more{flex:none;min-width:28px;font-weight:700;letter-spacing:.5px}
+  .hidden{display:none !important}
+  /* Resize handle: a hairline you can grab, brightening while hovered/dragged. */
+  .grab{position:fixed;top:0;bottom:0;width:9px;z-index:9998;cursor:col-resize;
+    background:transparent;touch-action:none}
+  .grab::after{content:"";position:absolute;top:0;bottom:0;left:4px;width:1px;
+    background:rgba(255,255,255,.10);transition:background .12s ease}
+  .grab:hover::after,.grab.active::after{background:var(--green);
+    box-shadow:0 0 8px rgba(16,185,129,.65)}
+  .grab.right{right:0}
+  .item[role="button"]{cursor:grab}
+  .item[role="button"]:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+  .fold{border-top:1px solid var(--line)}
+  .fold>summary{cursor:pointer;list-style:none;padding:9px 11px;font-size:11px;font-weight:700;
+    text-transform:uppercase;letter-spacing:.7px;color:var(--muted);display:flex;align-items:center;gap:6px}
+  .fold>summary::-webkit-details-marker{display:none}
+  .fold>summary::after{content:"\25B8";margin-left:auto;color:var(--muted)}
+  .fold[open]>summary::after{content:"\25BE"}
   .acctForm{display:grid;grid-template-columns:1fr 1fr;gap:6px}
   .acctForm .full{grid-column:1/-1}
   .acctForm input,.acctForm select{width:100%}
@@ -126,17 +145,9 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
   .log{font:11px/1.5 Consolas,monospace;color:#9fb2c7;max-height:150px;overflow:auto;
     display:flex;flex-direction:column;gap:2px;user-select:text}
   .log div{white-space:pre-wrap;word-break:break-word}
-  .foot{padding:8px 10px;border-top:1px solid var(--line);display:flex;gap:6px}
-  .foot button{flex:1;font-size:11px}
   .pill{font-size:10px;padding:1px 6px;border-radius:999px;background:#1a2634;color:var(--muted)}
   .pill.sporty{background:#0f2e1e;color:#6ee7a8}
   .pill.football{background:#0e2436;color:#7dd3fc}
-  .oddsRow{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
-  .odds{background:#0c141d;border:1px solid var(--line);border-radius:7px;padding:6px;
-    text-align:center}
-  .odds small{display:block;color:var(--muted);font-size:10px;text-transform:uppercase}
-  .odds b{color:var(--green);font-size:14px}
-  .statusline{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
 
   /* ================= MODERN THEME LAYER ================= */
   :root{
@@ -217,7 +228,6 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
   .card{border-radius:12px;border:1px solid var(--line);background:linear-gradient(180deg,#111923,#0d141c)}
   .card>h3{font-size:10px;font-weight:700;letter-spacing:.11em;color:#7f8fa3}
   .item{border-radius:10px}
-  .statusline{font-size:11px;letter-spacing:.01em}
 </style>
 </head>
 <body data-view="side">
@@ -229,13 +239,16 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
   <div class="row">
     <div class="brand"><span class="b" aria-hidden="true">S</span> Sportly <span class="pill">Multiview</span></div>
     <div class="divider" aria-hidden="true"></div>
+    <button id="toggleAgentTop" title="Show or hide the agent panel" aria-label="Toggle agent panel" aria-pressed="false">Agent &#9656;</button>
+    <div class="divider" aria-hidden="true"></div>
     <label class="sr-only" for="url">Address bar</label>
     <input id="url" type="url" spellcheck="false" placeholder="https://www.sportybet.com/ng/m/" autocomplete="off">
     <button id="applyUrl" class="green" title="Navigate focused tab to this URL (Enter)">Go</button>
     <button id="applyAllUrl" title="Open this URL in all tabs">Apply all</button>
+    <button id="vpsTest" title="Open VPS connection test">Test VPS connection</button>
     <button id="reloadAll" title="Reload every panel" aria-label="Reload all (toolbar)">Reload all</button>
     <label class="switch" title="Mirror scrolling across panels">
-      <input type="checkbox" id="syncScroll" checked> Sync scroll
+      <input type="checkbox" id="syncScroll"> Sync scroll
     </label>
     <div class="seg" role="group" aria-label="Bet style">
       <button id="styleDirect" aria-pressed="true" title="One-click direct bet">Direct bet</button>
@@ -257,9 +270,9 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
     <div class="field" title="Stake floor pushed to every panel's extension (NGN). Blank keeps each extension's own floor">
       <label for="minStake">Min stake</label>
       <input id="minStake" type="number" min="0" step="10" placeholder="auto" inputmode="decimal"></div>
-    <div class="field" title="How often the betslip is cleared while Auto clear is on">
-      <label for="resetMs">Clear</label>
-      <input id="resetMs" type="number" min="40" step="40" placeholder="400"> <span class="tiny">ms</span></div>
+    <div class="field" title="Fixed net-profit target (NGN) pushed to every panel's HUD. Blank keeps each extension's own cap">
+      <label for="profitCap">Profit cap</label>
+      <input id="profitCap" class="wide" type="number" min="0" step="1" placeholder="7000" inputmode="decimal"></div>
     <label class="switch" title="Clear the betslip on every panel at this interval (it does not rebet)"><input type="checkbox" id="autoClear"> Auto clear</label>
     <label class="switch" title="Re-place the same bet after each win (extension auto-rebet)"><input type="checkbox" id="rebet"> Auto rebet</label>
     <label class="switch" title="Fill saved logins automatically"><input type="checkbox" id="autoLogin" checked> Auto login</label>
@@ -276,20 +289,33 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
     <span class="pill">Multiview</span>
   </div>
   <div class="tabs" role="tablist" aria-label="Sections">
-    <button role="tab" data-tab="panels" aria-selected="true">Panels</button>
-    <button role="tab" data-tab="accounts" aria-selected="false">Accounts</button>
-    <button role="tab" data-tab="live" aria-selected="false">Live</button>
+    <button role="tab" data-tab="panels" aria-selected="true" title="Open panels">Panels</button>
+    <button role="tab" data-tab="accounts" aria-selected="false" title="Open saved accounts">Accounts</button>
   </div>
   <div class="scroll" id="mainContent" role="tabpanel">
+    <section class="card" id="vpsCard">
+      <h3>VPS connection test</h3>
+      <div class="body">
+        <p>C-Browser records automatically when Remote Desktop disconnects. Reconnect to see timestamped results. Keep the VPS running. You can also start a timed test here.</p>
+        <button id="vpsQuick">Start 5-minute test</button>
+        <button id="vpsFull">Start 60-minute test</button>
+        <button id="vpsStop">Stop</button>
+        <button id="vpsExport">Export results</button>
+        <div id="vpsResults" aria-live="polite"></div>
+      </div>
+    </section>
     <section class="card" id="panelCard">
-      <h3>Panels <span class="count" id="panelsBadge">0</span></h3>
+      <h3>Panels <span class="count" id="panelsBadge">0</span>
+        <button id="closeAll" class="hbtn" title="Close every open panel" aria-label="Close every open panel">Close all</button></h3>
       <div class="body" id="panelList"><div class="empty">No panels yet.<br>Open an account to create a panel.</div></div>
     </section>
 
     <section class="card" id="accountsCard">
       <h3>Accounts <span class="count" id="accountsBadge">0</span></h3>
       <div class="body" id="accountList"><div class="empty">No saved accounts.</div></div>
-      <div class="body" style="border-top:1px solid var(--line)">
+      <details class="fold newAcct">
+        <summary>New account</summary>
+        <div class="body">
         <div class="acctForm" id="accountForm">
           <input id="acctLabel" class="full" placeholder="Label (e.g. Main account)" aria-label="Account label">
           <input id="acctPhone" placeholder="Phone number" inputmode="tel" autocomplete="off" aria-label="Phone number">
@@ -306,28 +332,21 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
             <option value="https://www.sportybet.com/m">sportybet.com/m</option>
           </select>
           <div class="actions">
-            <button id="acctCancel" class="ghost">Clear</button>
-            <button id="acctSave" class="green">Save account</button>
+            <button id="acctCancel" class="ghost" title="Clear the account form">Clear</button>
+            <button id="acctSave" class="green" title="Save this account">Save account</button>
           </div>
         </div>
-      </div>
+        </div>
+      </details>
     </section>
 
-    <section class="card" id="liveCard">
-      <h3>Focused panel</h3>
-      <div class="body" id="liveBody"><div class="empty">Focus a panel to see live status.</div></div>
-    </section>
-
-    <section class="card">
-      <h3>Activity log</h3>
+    <details class="card fold">
+      <summary>Activity log</summary>
       <div class="body"><div class="log" id="log" aria-live="polite"></div></div>
-    </section>
+    </details>
   </div>
-  <div class="foot">
-    <button id="reloadAll2" aria-label="Reload all (sidebar)">Reload all</button>
-    <button id="fillAll2" class="green" aria-label="Fill all (sidebar)">Fill all</button>
-    <button id="closeAll" class="danger">Close panels</button>
-  </div>
+  <div class="grab right" id="grabSide" role="separator" aria-orientation="vertical"
+       title="Drag to resize the sidebar Â· double-click to reset" aria-label="Resize sidebar"></div>
 </aside>
 
 <script>
@@ -347,8 +366,8 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
   };
   const siteName = (site) => site === "football" ? "Football.com" :
     (site === "betano" ? "Betano" : "SportyBet");
-  const state = { accounts:[], panels:[], settings:{}, log:[], focusId:0 };
-  const renderKeys = { panels:"", accounts:"", live:"", log:"" };
+  const state = { accounts:[], panels:[], settings:{}, log:[], focusId:0, agentVisible:false, vps:{} };
+  const renderKeys = { panels:"", accounts:"", log:"" };
   let addressPanelId = 0;
 
   function setView(){
@@ -360,16 +379,23 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
   setView();
 
   // ---------- tabs ----------
+  // Exactly one section is visible at a time; the default tab is applied here so
+  // the first paint never shows Panels and Accounts stacked together.
+  function applyTab(tab){
+    document.querySelectorAll(".tabs button").forEach(x=>x.setAttribute("aria-selected", String(x.dataset.tab === tab)));
+    const accounts = tab === "accounts";
+    $("panelCard").style.display = accounts ? "none" : "";
+    $("accountsCard").style.display = accounts ? "" : "none";
+  }
   document.querySelectorAll(".tabs button").forEach((b)=>{
-    b.addEventListener("click", () => {
-      document.querySelectorAll(".tabs button").forEach(x=>x.setAttribute("aria-selected", String(x===b)));
-      const tab = b.dataset.tab;
-      $("panelCard").style.display = tab === "accounts" ? "none" : "";
-      $("liveCard").style.display = tab === "accounts" ? "none" : "";
-      $("accountsCard").style.display = tab === "accounts" ? "" : "";
-      if (tab === "live") $("liveCard").scrollIntoView({block:"start"});
-    });
+    b.addEventListener("click", () => applyTab(b.dataset.tab));
   });
+  if (VIEW === "side") applyTab("panels");
+  function showAccountsTab(){
+    applyTab("accounts");
+    const fold = document.querySelector("details.newAcct");
+    if (fold) fold.open = true;
+  }
 
   // ---------- rendering ----------
   function panelHtml(p){
@@ -377,7 +403,13 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
     const dot = p.ready ? "ok" : (p.status === "error" ? "err" : "load");
     const label = (p.label || ("Account " + p.accountId)) +
       (state.panels.filter(x => x.accountId === p.accountId).length > 1 ? " Â· Tab " + p.tabNumber : "");
-    return `<div class="item ${active?"active":""}" data-pid="${p.panelId}" draggable="true">
+    const odds = Array.isArray(p.odds) && p.odds.length
+      ? p.odds.map(o => Number(o) ? Number(o).toFixed(2) : "\u2013").join(" \u00b7 ")
+      : "";
+    const timing = p.hasBetTiming
+      ? `<div class="itemTop"><span class="meta">Last bet ${p.betMs} ms${p.rttMs ? " \u00b7 " + p.rttMs + " ms RTT" : ""}</span></div>`
+      : "";
+    return `<div class="item ${active?"active":""}" data-pid="${p.panelId}" draggable="true" role="button" tabindex="0" aria-label="Focus ${esc(label)}">
       <div class="itemTop">
         <span class="dot ${dot}"></span>
         <span class="name" title="${esc(label)}">${esc(label)}</span>
@@ -385,18 +417,23 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
         <span class="spacer"></span>
         <span class="meta">${esc(p.balance ? ngn(p.balance) : "")}</span>
       </div>
-      <div class="itemTop"><span class="meta" title="${esc(p.title || p.url)}">${esc(p.title || p.url || p.status)}</span></div>
+      <div class="itemTop"><span class="meta" title="${esc(p.title || p.url)}">${esc(p.title || p.url || p.status)}${odds ? " \u00b7 " + esc(odds) : ""}</span></div>
       <div class="itemActions">
-        <button data-act="move_up" data-id="${p.panelId}" title="Move tab up">â†‘</button>
-        <button data-act="move_down" data-id="${p.panelId}" title="Move tab down">â†“</button>
-        <button data-act="focus" data-id="${p.panelId}" aria-label="Focus panel ${esc(label)}">Focus</button>
-        <button data-act="nav_prompt" data-id="${p.panelId}" aria-label="Change URL for ${esc(label)}">URL</button>
-        <button data-act="fill" data-id="${p.panelId}" aria-label="Fill login for ${esc(label)}">Fill</button>
-        <button data-act="bet" data-id="${p.panelId}" aria-label="Place bet on ${esc(label)}">Place</button>
-        <button data-act="cashout" data-id="${p.panelId}" aria-label="Cash out ${esc(label)}">Cash out</button>
-        <button data-act="reload" data-id="${p.panelId}" aria-label="Reload ${esc(label)}">Reload</button>
-        <button data-act="close" data-id="${p.panelId}" class="danger" aria-label="Close panel ${esc(label)}">Close</button>
+        <button data-act="fillslip" data-id="${p.panelId}" class="green" title="Fill this panel's betslip with the next pick" aria-label="Fill betslip for ${esc(label)}">Fill</button>
+        <button data-act="bet" data-id="${p.panelId}" title="Place the bet on this panel" aria-label="Place bet on ${esc(label)}">Place</button>
+        <button data-act="more" data-id="${p.panelId}" class="more" aria-expanded="false" title="More actions" aria-label="More actions for ${esc(label)}">&#8943;</button>
       </div>
+      <div class="itemActions extra hidden" data-extra="p${p.panelId}">
+        <button data-act="fill" data-id="${p.panelId}" title="Fill this panel's login (phone + password)">Fill login</button>
+        <button data-act="reload" data-id="${p.panelId}" title="Reload this panel">Reload</button>
+        <button data-act="nav_prompt" data-id="${p.panelId}" title="Change this panel's URL">URL</button>
+        <button data-act="cashout" data-id="${p.panelId}" title="Cash out this panel's open bet">Cash out</button>
+        <button data-act="reset" data-id="${p.panelId}" title="Reset this panel's betslip">Reset slip</button>
+        <button data-act="move_up" data-id="${p.panelId}" title="Move this panel earlier" aria-label="Move up">&#8593;</button>
+        <button data-act="move_down" data-id="${p.panelId}" title="Move this panel later" aria-label="Move down">&#8595;</button>
+        <button data-act="close" data-id="${p.panelId}" class="danger" title="Close this panel">Close</button>
+      </div>
+      ${timing}
     </div>`;
   }
 
@@ -410,10 +447,13 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
         <span class="meta">${esc(a.phone)}</span>
       </div>
       <div class="itemActions">
-        <button data-act="open" data-id="${a.id}" class="green" aria-label="Open another tab for ${esc(a.label || ("Account " + a.id))}">${open ? "New tab" : "Open tab"}</button>
-        <button data-act="fillAcct" data-id="${a.id}" aria-label="Fill login for ${esc(a.label || ("Account " + a.id))}">Fill login</button>
-        <button data-act="editAcct" data-id="${a.id}" aria-label="Edit ${esc(a.label || ("Account " + a.id))}">Edit</button>
-        <button data-act="delAcct" data-id="${a.id}" class="danger" aria-label="Delete ${esc(a.label || ("Account " + a.id))}">Delete</button>
+        <button data-act="open" data-id="${a.id}" class="green" title="Open a tab for this account" aria-label="Open another tab for ${esc(a.label || ("Account " + a.id))}">${open ? "New tab" : "Open tab"}</button>
+        <button data-act="more" data-kind="a" data-id="${a.id}" class="more" aria-expanded="false" title="More actions" aria-label="More actions for ${esc(a.label || ("Account " + a.id))}">&#8943;</button>
+      </div>
+      <div class="itemActions extra hidden" data-extra="a${a.id}">
+        <button data-act="fillAcct" data-id="${a.id}" title="Fill this account's login on its panels" aria-label="Fill login for ${esc(a.label || ("Account " + a.id))}">Fill login</button>
+        <button data-act="editAcct" data-id="${a.id}" title="Edit this account" aria-label="Edit ${esc(a.label || ("Account " + a.id))}">Edit</button>
+        <button data-act="delAcct" data-id="${a.id}" class="danger" title="Delete this account (asks to confirm)" aria-label="Delete ${esc(a.label || ("Account " + a.id))}">Delete</button>
       </div>
     </div>`;
   }
@@ -442,10 +482,11 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
 constexpr std::string_view kSportlyUiPart3 = R"HTML(
       if (document.activeElement !== $("maxStake")) $("maxStake").value = s.maxStake || "";
       if (document.activeElement !== $("minStake")) $("minStake").value = s.minStake || "";
-      if (document.activeElement !== $("resetMs")) $("resetMs").value = s.resetIntervalMs || 400;
-      $("resetMs").disabled = !s.autoRebet;
+      if (document.activeElement !== $("profitCap")) $("profitCap").value = s.profitCap || "";
       $("autoClear").checked = !!s.autoRebet;
       $("rebet").checked = !!s.rebetEnabled;
+      $("toggleAgentTop").setAttribute("aria-pressed", String(!!state.agentVisible));
+      $("toggleAgentTop").innerHTML = state.agentVisible ? "Agent &#9666;" : "Agent &#9656;";
       return;
     }
 
@@ -467,36 +508,11 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       renderKeys.accounts = accountsKey;
     }
 
-    const f = panels.find(p => p.panelId === state.focusId) || panels[0];
-    const liveKey = JSON.stringify(f || null);
-    if (liveKey !== renderKeys.live) {
-      if (!f) {
-        $("liveBody").innerHTML = '<div class="empty">Focus a panel to see live status.</div>';
-      } else {
-        $("liveBody").innerHTML = `<dl class="kv">
-          <dt>Account</dt><dd>${esc(f.label)}</dd>
-          <dt>Site</dt><dd>${siteName(f.site)}</dd>
-          <dt>Status</dt><dd>${esc(f.status)}</dd>
-          <dt>Title</dt><dd title="${esc(f.title)}">${esc(f.title || "-")}</dd>
-          <dt>URL</dt><dd title="${esc(f.url)}">${esc(f.url || "-")}</dd>
-          <dt>Balance</dt><dd>${ngn(f.balance)}</dd>
-          <dt>Last bet</dt><dd>${f.hasBetTiming ? (f.betMs + " ms send&rarr;placed" + (f.rttMs ? " &middot; " + f.rttMs + " ms RTT" : "")) : "&mdash;"}</dd>
-        </dl>
-        <div class="oddsRow" aria-label="Detected live odds">
-          <div class="odds"><small>Home</small><b>${(f.odds && f.odds[0]) ? f.odds[0].toFixed(2) : "&mdash;"}</b></div>
-          <div class="odds"><small>Draw</small><b>${(f.odds && f.odds[1]) ? f.odds[1].toFixed(2) : "&mdash;"}</b></div>
-          <div class="odds"><small>Away</small><b>${(f.odds && f.odds[2]) ? f.odds[2].toFixed(2) : "&mdash;"}</b></div>
-        </div>
-        <div class="itemActions">
-          <button data-act="fillslip" data-id="${f.panelId}" class="green" aria-label="Fill betslip for ${esc(f.label)}">Fill betslip</button>
-          <button data-act="bet" data-id="${f.panelId}" aria-label="Place bet on ${esc(f.label)}">Place bet</button>
-          <button data-act="cashout" data-id="${f.panelId}" aria-label="Cash out ${esc(f.label)}">Cash out</button>
-          <button data-act="reset" data-id="${f.panelId}" aria-label="Reset betslip for ${esc(f.label)}">Reset slip</button>
-        </div>`;
-      }
-      renderKeys.live = liveKey;
+    const agentBtn = $("toggleAgentTop");
+    if (agentBtn) {
+      agentBtn.setAttribute("aria-pressed", String(!!state.agentVisible));
+      agentBtn.innerHTML = state.agentVisible ? "Agent &#9666;" : "Agent &#9656;";
     }
-
     const log = (state.log || []).slice(-60).reverse();
     const logKey = log.join("\n");
     if (logKey !== renderKeys.log) {
@@ -508,14 +524,36 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
   }
 
   // ---------- events (delegated) ----------
+  function focusRow(el){
+    const id = Number(el.dataset.pid || 0);
+    if (!id) return;
+    state.focusId = id;
+    post({cmd:"focus_panel", panelId:id});
+    render();
+  }
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const row = ev.target.closest(".item[data-pid]");
+    if (!row || ev.target.closest("button")) return;
+    ev.preventDefault();
+    focusRow(row);
+  });
   document.addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-act]");
-    if (!btn) return;
+    if (!btn) {
+      const row = ev.target.closest(".item[data-pid]");
+      if (row) focusRow(row);
+      return;
+    }
     const id = Number(btn.dataset.id || 0);
     const act = btn.dataset.act;
-    if (act === "move_up") post({cmd:"move_panel", panelId:id, direction:-1});
+    if (act === "more") {
+      const key = (btn.dataset.kind || "p") + id;
+      const extra = document.querySelector(`[data-extra="${key}"]`);
+      if (extra) btn.setAttribute("aria-expanded", String(!extra.classList.toggle("hidden")));
+    }
+    else if (act === "move_up") post({cmd:"move_panel", panelId:id, direction:-1});
     else if (act === "move_down") post({cmd:"move_panel", panelId:id, direction:1});
-    else if (act === "focus") { state.focusId = id; post({cmd:"focus_panel", panelId:id}); render(); }
     else if (act === "nav_prompt") {
       const p = state.panels.find(x => x.panelId === id);
       const current = (p && p.url) || "";
@@ -576,12 +614,19 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
     document.querySelectorAll(".item.dragOver").forEach(x => x.classList.remove("dragOver"));
   });
 
+  if (VIEW === "side") {
+    $("vpsQuick").onclick = () => post({cmd:"vps_start",minutes:5});
+    $("vpsFull").onclick = () => post({cmd:"vps_start",minutes:60});
+    $("vpsStop").onclick = () => post({cmd:"vps_stop"});
+    $("vpsExport").onclick = () => post({cmd:"vps_export"});
+  }
   // top toolbar
   const topHandlers = () => {
     if (VIEW !== "top") return;
     $("applyUrl").onclick = () => post({cmd:"navigate_panel", panelId:state.focusId||0, url:$("url").value.trim()});
     $("applyAllUrl").onclick = () => post({cmd:"apply_url_all", url:$("url").value.trim()});
     $("url").addEventListener("keydown", e => { if (e.key === "Enter") $("applyUrl").click(); });
+    $("vpsTest").onclick = () => post({cmd:"vps_show"});
     $("reloadAll").onclick = () => post({cmd:"reload_all"});
     $("syncScroll").onchange = e => post({cmd:"set_setting", key:"syncScroll", value:e.target.checked});
     $("styleDirect").onclick = () => post({cmd:"set_setting", key:"directBet", value:true});
@@ -590,6 +635,7 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
     $("placeAll").onclick = () => post({cmd:"place_all"});
     $("cashoutAll").onclick = () => post({cmd:"cashout"});
     $("openAll").onclick = () => post({cmd:"open_all"});
+    $("toggleAgentTop").onclick = () => post({cmd:"toggle_agent"});
     $("addAccount").onclick = () => post({cmd:"focus_accounts"});
     $("autoLogin").onchange = e => post({cmd:"set_setting", key:"autoLogin", value:e.target.checked});
     $("autoClear").onchange = e => post({cmd:"set_setting", key:"autoRebet", value:e.target.checked});
@@ -597,15 +643,13 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
     const bindNum = (id,key) => $(id).addEventListener("change", e => post({cmd:"set_setting", key, value:Number(e.target.value)||0}));
     bindNum("maxStake","maxStake");
     bindNum("minStake","minStake");
-    bindNum("resetMs","resetIntervalMs");
+    bindNum("profitCap","profitCap");
   };
   topHandlers();
 
   // sidebar
   const sideHandlers = () => {
     if (VIEW !== "side") return;
-    $("reloadAll2").onclick = () => post({cmd:"reload_all"});
-    $("fillAll2").onclick = () => post({cmd:"fill_all"});
     $("closeAll").onclick = () => post({cmd:"close_all"});
     $("acctSave").onclick = () => {
       const label = $("acctLabel").value.trim();
@@ -644,6 +688,45 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
   };
   sideHandlers();
 
+  // ---------- resize handle ----------
+  // The handle lives inside this dock, so as the host widens it the handle keeps
+  // travelling with the pointer and the drag never leaves the page.
+  function wireGrab(el, cmd, sign, measure, resetTo){
+    if (!el) return;
+    let dragging = false, startX = 0, startW = 0, lastAt = 0;
+    const widthAt = (x) => Math.round(startW + sign * (x - startX));
+    el.addEventListener("pointerdown", (ev) => {
+      dragging = true; startX = ev.clientX; startW = measure();
+      el.classList.add("active");
+      try { el.setPointerCapture(ev.pointerId); } catch (e) {}
+      ev.preventDefault();
+    });
+    el.addEventListener("pointermove", (ev) => {
+      if (!dragging) return;
+      const now = performance.now();
+      if (now - lastAt < 24) return;
+      lastAt = now;
+      post({cmd, width: widthAt(ev.clientX)});
+    });
+    const finish = (ev) => {
+      if (!dragging) return;
+      dragging = false;
+      el.classList.remove("active");
+      try { el.releasePointerCapture(ev.pointerId); } catch (e) {}
+      post({cmd, width: widthAt(ev.clientX), commit: true});
+    };
+    el.addEventListener("pointerup", finish);
+    el.addEventListener("pointercancel", finish);
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      ev.preventDefault();
+      const step = (ev.key === "ArrowRight" ? 24 : -24) * sign;
+      post({cmd, width: Math.round(measure() + step), commit: true});
+    });
+    el.addEventListener("dblclick", () => post({cmd, width: resetTo, commit: true}));
+  }
+  wireGrab($("grabSide"), "set_side_width", 1, () => $("side").getBoundingClientRect().width, 344);
+
   // ---------- host messages ----------
   window.chrome.webview.addEventListener("message", (ev) => {
     const m = ev.data;
@@ -653,10 +736,29 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       state.panels = m.panels || [];
       state.settings = m.settings || {};
       state.log = m.log || [];
+      state.vps = m.vps || {};
+      if (VIEW === "side") {
+        const runs = state.vps.run || [], checks = state.vps.checks || [];
+        const run = runs[0], stats = (state.vps.stats || [])[0] || {};
+        const passed = run && run.status === "finished" && Number(stats.disconnected_checks) >= 12 && Number(stats.disconnected_span_ms) >= 120000 && Number(stats.failures) === 0 && Number(stats.max_gap_ms) <= 20000;
+        const verdict = !run ? "No test run yet" : passed ? "Passed while disconnected" :
+          run.status === "running" ? "Running" : Number(stats.disconnected_checks) === 0 ?
+          "No disconnect detected" : Number(stats.failures) > 0 || Number(stats.max_gap_ms) > 20000 ? "Issues detected" : "Incomplete";
+        $("vpsResults").innerHTML = run ?
+          `<p><b>${esc(verdict)}</b> · Run ${esc(run.id)}: ${esc(run.status)}. Started ${esc(run.started_utc)} UTC. Checks: ${esc(stats.total || 0)}, failures: ${esc(stats.failures || 0)}, longest gap: ${esc(stats.max_gap_ms || 0)} ms.</p>` +
+          checks.map(c => `<div>${esc(c.utc)} UTC · ${c.disconnected ? "Disconnected" : "Connected"} · ${c.ok ? "PASS" : "FAIL"} · ${esc(c.detail)}</div>`).join("") :
+          "No test run yet.";
+      }
+      state.agentVisible = !!m.agentVisible;
       if (m.focusId) state.focusId = m.focusId;
       else if (!state.focusId && state.panels.length) state.focusId = state.panels[0].panelId;
       if (VIEW === "side" && !state.focusId && state.panels.length) state.focusId = state.panels[0].panelId;
       render();
+    } else if (m.type === "vps_show") {
+      if (VIEW === "side") {
+        applyTab("panels");
+        $("vpsCard").scrollIntoView({block:"start"});
+      }
     } else if (m.type === "edit_account") {
       $("acctLabel").value = m.label || "";
       $("acctPhone").value = m.phone || "";
@@ -665,13 +767,12 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       $("acctUrl").value = m.url || "https://www.sportybet.com/m";
       $("accountForm").dataset.editId = String(m.id || 0);
       if (VIEW === "side") {
-        document.querySelector('.tabs button[data-tab="accounts"]').click();
+        showAccountsTab();
         $("acctLabel").focus();
       }
     } else if (m.type === "show_accounts") {
       if (VIEW === "side") {
-        const tab = document.querySelector('.tabs button[data-tab="accounts"]');
-        if (tab) tab.click();
+        showAccountsTab();
         $("acctLabel").focus();
       }
     } else if (m.type === "toast") {

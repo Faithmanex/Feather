@@ -63,10 +63,20 @@ turns it off. The aux pick is saved across tab reloads.
 With **API direct** enabled, each Home/Away signal sends the active game's
 selection and the saved aux selection as **one multiple bet with one stake**.
 The stake is calculated from the active game's odds exactly as before. The
-aux game's current odds are checked again before each order. If that outcome
-is unavailable, or if both picks are from the same game, the active game is
-sent alone and a warning toast is shown. Sending, placement, and rejection
-also show toasts. DOM submit mode is blocked while an aux pick is active.
+aux game's current odds are checked again before each order. Sending,
+placement, and rejection also show toasts. DOM submit mode is blocked while an
+aux pick is active.
+
+Aux picks work on **live and not-started games**: SportyBet publishes one board
+per product (1 = live, 3 = pre-match) and a not-started event still answers the
+live product with a short shell, so `sb-api.js` merges both boards and tags each
+market with the product the ticket needs.
+
+If the aux leg cannot be re-quoted (line pulled, market suspended, or the pick
+was taken from the active game), the order is **not sent**. Dropping it would
+turn the multiple into a single at full stake — a different bet — so that only
+happens with **Place single if aux unavailable** ticked. The log names which
+case stopped the order.
 
 ## Slow account warning
 

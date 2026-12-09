@@ -242,6 +242,7 @@ constexpr wchar_t kSportlyBridgePart2[] = LR"JS(
   var lastBalance = -1;
   var lastUrl = location.href;
   setInterval(function () {
+    applyHudZoom();
     var b = findBalance();
     if (b !== lastBalance || location.href !== lastUrl) {
       lastBalance = b; lastUrl = location.href;
@@ -259,6 +260,7 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
   function applyToolbarCfg(r) {
     var max = Number(r && r.maxStake) || 0;
     var min = Number(r && r.minStake) || 0;
+    var profit = Number(r && r.profitCap) || 0;
     var rebet = r && typeof r.rebetEnabled === "boolean" ? r.rebetEnabled : null;
     var rebets = Number(r && r.maxRebets) || 0;
     try {
@@ -266,14 +268,49 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
       else localStorage.removeItem("sportly_max_stake");
       if (min > 0) localStorage.setItem("sportly_min_stake", String(min));
       else localStorage.removeItem("sportly_min_stake");
+      if (profit > 0) localStorage.setItem("sportly_profit_cap", String(profit));
+      else localStorage.removeItem("sportly_profit_cap");
       if (rebet !== null) localStorage.setItem("sportly_rebet", rebet ? "1" : "0");
       if (rebets > 0) localStorage.setItem("sportly_max_rebets", String(rebets));
     } catch (e) {}
     try {
       window.dispatchEvent(new CustomEvent("sportly:toolbar-cfg", { detail: {
-        maxStake: max, minStake: min, rebetEnabled: rebet, maxRebets: rebets
+        maxStake: max, minStake: min, profitCap: profit, rebetEnabled: rebet, maxRebets: rebets
       }}));
     } catch (e) {}
+  }
+
+  // ---- HUD zoom compensation ----------------------------------------------
+  // A panel is often zoomed (set_zoom fit, or Ctrl+scroll) to show a whole
+  // sportsbook page. Page zoom shrinks the extension's injected HUD with it,
+  // which leaves an unreadable strip at 60-70%. The host pushes its ZoomFactor
+  // here and the HUD counter-scales, so the panel chrome keeps a constant
+  // on-screen size while the page around it scales normally.
+  var pageZoom = 1;
+  var HUD_IDS = ["sbfb-hud", "sbfb-auth-modal", "sbfb-auth-pill", "fga-hud"];
+  function hudScale() {
+    var z = Number(pageZoom);
+    if (!(z > 0)) z = 1;
+    return Math.min(2.5, Math.max(0.5, 1 / z));
+  }
+  function applyHudZoom() {
+    var k = hudScale();
+    var v = Math.abs(k - 1) < 0.01 ? "" : String(k);
+    for (var i = 0; i < HUD_IDS.length; i++) {
+      var el = document.getElementById(HUD_IDS[i]);
+      if (el && el.style.zoom !== v) {
+        el.style.zoom = v;
+        // The HUD's own max-width/max-height are viewport caps in unzoomed CSS
+        // pixels, so divide them by the scale to keep the same screen budget.
+        el.style.maxHeight = v ? "calc((100vh - 40px) / " + k + ")" : "";
+        el.style.maxWidth = v ? "calc((100vw - 28px) / " + k + ")" : "";
+      }
+    }
+  }
+  function setPageZoom(z) {
+    var v = Number(z);
+    pageZoom = v > 0 ? v : 1;
+    applyHudZoom();
   }
 
   function handle(msg) {
@@ -326,6 +363,10 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
         break;
       case "reset_slip":
         reply(resetSlip());
+        break;
+      case "set_zoom":
+        setPageZoom(msg.zoom);
+        reply({ ok: true });
         break;
       case "set_rules":
         rules = msg.rules || {};

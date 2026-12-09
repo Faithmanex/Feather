@@ -31,7 +31,7 @@
 
   // ---------- Defaults ----------
   const DEFAULTS = {
-    targetProfit: 10,     // fixed net-profit cap in NGN
+    targetProfit: 7000,   // fixed net-profit cap in NGN (toolbar default)
     minStake: 10,         // site minimum stake (NGN)
     maxStake: 500,        // safety cap (NGN)
     marketTitle: "1st Goal",
@@ -52,7 +52,7 @@
     maxRebets: 10,        // hard cap on automatic rebets
     floorBalance: 10,     // stop when balance < this (NGN)
     rebetSelector: "",    // optional CSS selector for the Rebet button
-    activityEnabled: true,// periodic harmless select+reset so the page never goes stale
+    activityEnabled: false,// periodic harmless select+reset so the page never goes stale
     activityMs: 120000,   // keep-alive interval (ms); 2 minutes
     apiDirect: true       // submit via /api/ng/orders/order by default (no DOM clicks, no confirm sheet)
   };
@@ -108,9 +108,6 @@
         if (sessionStorage.getItem("fpc_sync_role_manual") === "1" && valid(saved)) return saved;
         const r = p.get("sync_role") || p.get("role");
         if (valid(r)) return r;
-        if (valid(saved)) return saved;
-        const inst = p.get("inst") || p.get("run") || (typeof sessionStorage !== "undefined" && (sessionStorage.getItem("fpc_instance_id") || sessionStorage.getItem("sbfb_instance_id"))) || "";
-        if (inst.endsWith("1") || inst.includes("run1") || inst.includes("inst-1")) return "master";
       } catch (_) {}
       return "independent";
     })(),
@@ -182,6 +179,13 @@
     if (S.logLines.length > 300) S.logLines.splice(0, S.logLines.length - 300);
     scheduleLogRender();
   }
+  // Register on every injected copy, not just the one that created the HUD.
+  try {
+    document.addEventListener("sportly:log-clear", () => {
+      S.logLines.length = 0;
+      renderHud();
+    });
+  } catch (_) {}
   log("FC extension v1.0.1 loaded", "ok");
   window.addEventListener("feather:bet-timing", (ev) => {
     const d = (ev && ev.detail) || {};
@@ -2510,6 +2514,15 @@
         <div class="fpc-foot">
           <label class="fpc-danger"><input type="checkbox" id="fpc-arm-autoconfirm"> Auto-place on goal (real bet)</label>
         </div>
+        <div class="fpc-section">Rebet</div>
+        <div class="fpc-foot">
+          <label><input type="checkbox" id="fpc-rebet"> Auto-rebet</label>
+          <label>Max</label><input id="fpc-maxrebet" type="number" min="1" step="1" inputmode="numeric" style="flex:0 0 44px">
+          <label>Min bal. ₦</label><input id="fpc-floor" type="number" min="0" step="1" inputmode="numeric" style="flex:0 0 60px">
+        </div>
+        <div class="fpc-foot">
+          <label>Rebet sel</label><input id="fpc-rebetsel" type="text" placeholder="(auto) CSS selector">
+        </div>
         <details class="fpc-adv">
           <summary>Advanced settings</summary>
           <div class="fpc-adv-body">
@@ -2542,15 +2555,6 @@
               <label><input type="checkbox" id="fpc-invert"> Invert Home/Away</label>
             </div>
             <div class="fpc-foot"><button id="fpc-sim">Simulate goal</button></div>
-            <div class="fpc-section">Rebet</div>
-            <div class="fpc-foot">
-              <label><input type="checkbox" id="fpc-rebet"> Auto-rebet</label>
-              <label>Max</label><input id="fpc-maxrebet" type="number" min="1" step="1" inputmode="numeric" style="flex:0 0 44px">
-              <label>Min bal. ₦</label><input id="fpc-floor" type="number" min="0" step="1" inputmode="numeric" style="flex:0 0 60px">
-            </div>
-            <div class="fpc-foot">
-              <label>Rebet sel</label><input id="fpc-rebetsel" type="text" placeholder="(auto) CSS selector">
-            </div>
             <div class="fpc-section">Account & Subscription</div>
             <div id="fpc-account-section" style="padding:6px 8px; background:#0f172a; border-radius:4px; font-size:11px; margin-bottom:6px;">
               <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
@@ -2945,6 +2949,10 @@
     if (logClear) {
       logClear.addEventListener("click", () => {
         S.logLines.length = 0;
+        // A stale duplicate content-script instance would otherwise keep its
+        // own copy and repaint the log seconds later. The DOM event crosses
+        // isolated worlds, so every instance clears its buffer.
+        try { document.dispatchEvent(new CustomEvent("sportly:log-clear")); } catch (_) {}
         renderHud();
       });
     }
@@ -4113,6 +4121,11 @@
     const ts = Date.now();
     const value = Math.round(stake * API_STAKE_UNIT);
     const selectionId = p => `uof:${p.product}/${p.sport}/${p.marketId}/${p.outcomeId}${p.specifier ? "?" + p.specifier : ""}`;
+    const multiple = picks.length > 1;
+    const bet = { selectedSystems: [picks.length], stake: { value } };
+    if (!multiple) bet.selectionRefs = [{ selectionIndex: 0 }];
+    const subBizType = (picks.some(p => Number(p.product) === 1) ? 2 : 0)
+      + (picks.some(p => Number(p.product) === 3) ? 1 : 0);
     return {
       bizType: 1,
       ticket: {
@@ -4121,11 +4134,11 @@
           lfbBoost: false, probability: String(p.probability || "0"),
           banker: false, isRelatedBet: false, betPosition: 5, searchBar: false
         })),
-        bets: [{ selectedSystems: [picks.length], stake: { value }, selectionRefs: picks.map((_, selectionIndex) => ({ selectionIndex })) }]
+        bets: [bet]
       },
       isBonusFactor: false,
-      orderType: 1,
-      subBizType: 2,
+      orderType: multiple ? 2 : 1,
+      subBizType,
       ticketTracking: { selections: picks.map(p => ({ eventId: p.eventId, id: selectionId(p), lastUpdateTime: ts })) },
       actualPayAmount: value,
       paymentType: 0,
@@ -4160,22 +4173,29 @@
       } catch (_) {}
     }
 
-    const once = (sid) => fetch(`/api/ng/factsCenter/wapConfigurableIndexLiveEvents?sportId=${encodeURIComponent(sid)}`, { credentials: "include", headers: API_HDRS })
+    // A pre-match event is absent from the live index, so when this is an
+    // aux pick also probe the pre-match index. The per-event factsCenter call
+    // above is the primary path; this is the fallback for events it misses.
+    const once = (sid, kind = "Live") => fetch(`/api/ng/factsCenter/wapConfigurableIndex${kind}Events?sportId=${encodeURIComponent(sid)}`, { credentials: "include", headers: API_HDRS })
       .then((r) => r.json())
       .then((j) => ({ sid, ev: ((j && j.data) || []).find((e) => e.eventId === eventId) || null }))
       .catch(() => ({ sid, ev: null }));
+    const kinds = includePrematch ? ["Live", "Prematch"] : ["Live"];
     if (S._apiSport && S._apiEvId === eventId) {
-      const hit = await once(S._apiSport);
-      if (hit.ev) return hit.ev;
+      for (const kind of kinds) {
+        const hit = await once(S._apiSport, kind);
+        if (hit.ev) return hit.ev;
+      }
     }
     const list = await fetch("/api/ng/factsCenter/sportList", { credentials: "include", headers: API_HDRS }).then((r) => r.json()).catch(() => null);
     const ids = ((list && list.data) || []).map((s) => s.id).filter(Boolean);
     if (!ids.length) return null;
-    const found = await Promise.any(ids.map(async sid => {
-      const hit = await once(sid);
+    const probes = ids.flatMap((sid) => kinds.map((kind) => async () => {
+      const hit = await once(sid, kind);
       if (!hit.ev) throw new Error("event absent");
       return hit;
-    })).catch(() => null);
+    }));
+    const found = await Promise.any(probes.map((probe) => probe())).catch(() => null);
     if (!found) return null;
     S._apiSport = found.sid;
     S._apiEvId = eventId;
@@ -4326,22 +4346,88 @@
     if (!desc || !desc.eventId || !desc.marketTitle || !desc.label) return null;
     const ev = await apiEvent(desc.eventId, true);
     if (!ev || !Array.isArray(ev.markets)) return null;
+
     const keyId = desc.marketId || (String(desc.marketKey || "").match(/(?:market-)?(\d+)/) || [])[1];
-    const markets = ev.markets.filter(m => titleMatches(m.desc, desc.marketTitle)
-      && (!Object.prototype.hasOwnProperty.call(desc, "specifier") || String(m.specifier || "") === String(desc.specifier || "")));
-    const keyed = keyId ? markets.filter(m => String(m.id) === String(keyId)) : markets;
-    const matchingOdds = keyed.filter(m => (m.outcomes || []).some(o => Number(desc.odds) > 1 && Math.abs(Number(o.odds) - Number(desc.odds)) < 0.02));
-    const market = keyed.length === 1 ? keyed[0] : matchingOdds.length === 1 ? matchingOdds[0] : null;
+    const descSpec = String(desc.specifier || "").trim();
+    const op = String(desc.dataOp || "").toLowerCase();
+    const goalNumber = (text) => {
+      if (!text) return null;
+      const str = String(text).toLowerCase();
+      const m = str.match(/(\d+)(?:st|nd|rd|th)\s*goal/i)
+        || str.match(/goal\s*(?:nr\.?|no\.?|#)?\s*(\d+)/i)
+        || str.match(/(?:^|\D)(\d+)\s*goal/i);
+      return m ? parseInt(m[1], 10) : null;
+    };
+    const lineNumber = (text) => {
+      if (!text) return null;
+      const m = String(text).match(/(?:over|under|total|handicap|spread)?\s*(\d+\.\d+)/i);
+      return m ? m[1] : null;
+    };
+    const targetGoal = goalNumber(desc.marketTitle)
+      ?? (op.match(/(\d+)(?:st|nd|rd|th)[-_ ]*goal/) || [])[1]
+      ?? null;
+    const targetLine = lineNumber(desc.marketTitle)
+      ?? (op.match(/(?:over|under)[-_ ]?(\d+(?:\.\d+)?)/) || [])[1]
+      ?? null;
+    const targetHandicap = (op.match(/handicap[-_ ]([0-9]+:[0-9]+)/) || [])[1] || null;
+    const opSide = ((op.match(/(?:^|[-_])(home|away|draw|none|over|under)(?:$|[-_])/) || [])[1] || "");
+    const wantedSide = opSide === "none" ? "draw" : opSide;
+
+    const markets = ev.markets.filter((m) => titleMatches(m.desc, desc.marketTitle)
+      && (!descSpec || String(m.specifier || "").trim() === descSpec));
+    let pool = keyId ? markets.filter((m) => String(m.id) === String(keyId)) : markets;
+    if (!pool.length) pool = markets;
+
+    // A title like "Over/Under" or "Handicap" names many lines. Resolve the
+    // exact line from the picked outcome's data-op before falling back to odds,
+    // because odds move between picking and sending.
+    const specOf = (m) => String(m.specifier || "").toLowerCase();
+    if (pool.length > 1 && targetGoal != null) {
+      const exactGoal = pool.filter((m) => {
+        const specGoal = (specOf(m).match(/goalnr=(\d+)/) || [])[1];
+        return specGoal != null && Number(specGoal) === Number(targetGoal);
+      });
+      if (exactGoal.length) pool = exactGoal;
+    }
+    if (pool.length > 1 && targetLine != null) {
+      const exactLine = pool.filter((m) => {
+        const specLine = (specOf(m).match(/total=(\d+(?:\.\d+)?)/) || [])[1];
+        return specLine != null && Math.abs(Number(specLine) - Number(targetLine)) < 0.0001;
+      });
+      if (exactLine.length) pool = exactLine;
+    }
+    if (pool.length > 1 && targetHandicap) {
+      const exactHandicap = pool.filter((m) => specOf(m).includes(targetHandicap.toLowerCase())
+        || (m.outcomes || []).some((o) => String(o.desc || "").includes(targetHandicap)));
+      if (exactHandicap.length) pool = exactHandicap;
+    }
+
+    const matchingOdds = pool.filter((m) => (m.outcomes || []).some((o) => Number(desc.odds) > 1 && Math.abs(Number(o.odds) - Number(desc.odds)) < 0.02));
+    let market = pool.length === 1 ? pool[0] : matchingOdds.length === 1 ? matchingOdds[0] : null;
+    if (!market && pool.length > 1) {
+      const l = String(desc.label || "").trim().toLowerCase();
+      const byLabel = pool.filter((m) => (m.outcomes || []).some((o) => {
+        const od = String(o.desc || "").trim().toLowerCase();
+        return !!od && (od === l || l.startsWith(od) || od.startsWith(l));
+      }));
+      if (byLabel.length === 1) market = byLabel[0];
+    }
     if (!market) return null;
+
     const label = String(desc.label).trim().toLowerCase();
     const outcomes = market.outcomes || [];
-    const exact = outcomes.find(o => String(o.desc || "").trim().toLowerCase() === label);
-    const prefix = outcomes.filter(o => label.startsWith(String(o.desc || "").trim().toLowerCase()) && String(o.desc || "").trim());
-    const byOdds = outcomes.filter(o => Number(desc.odds) > 1 && Math.abs(Number(o.odds) - Number(desc.odds)) < 0.02);
+    const exact = outcomes.find((o) => {
+      const od = String(o.desc || "").trim().toLowerCase();
+      return od === label || (!!label && od.startsWith(label));
+    });
+    const prefix = outcomes.filter((o) => label.startsWith(String(o.desc || "").trim().toLowerCase()) && String(o.desc || "").trim());
+    const sideMatches = wantedSide ? outcomes.filter((o) => String(o.desc || "").trim().toLowerCase().startsWith(wantedSide)) : [];
+    const bySide = sideMatches.length === 1 ? sideMatches[0] : null;
+    const byOdds = outcomes.filter((o) => Number(desc.odds) > 1 && Math.abs(Number(o.odds) - Number(desc.odds)) < 0.02);
     const byIndex = Number.isInteger(desc.index) && desc.index >= 0 ? outcomes[desc.index] : null;
     const outcome = desc.outcomeId
-      ? outcomes.find(o => String(o.id) === String(desc.outcomeId))
-      : exact || (prefix.length === 1 ? prefix[0] : null)
+      ? outcomes.find((o) => String(o.id) === String(desc.outcomeId))
+      : exact || bySide || (prefix.length === 1 ? prefix[0] : null)
         || (byOdds.length === 1 ? byOdds[0] : null)
         || (byIndex && byOdds.includes(byIndex) ? byIndex : null);
     if (!outcome || !(Number(outcome.odds) > 1)) return null;
@@ -4354,6 +4440,7 @@
   }
 
   function savedAuxPick() {
+    if (S.auxReady) return Promise.resolve(S.auxPick || null);
     return new Promise((resolve, reject) => {
       try {
         chrome.storage.local.get({ fpcAuxPick: null }, r => {
@@ -4744,6 +4831,8 @@
       const min = Number(d.minStake);
       if (Number.isFinite(max) && max > 0) { S.cfg.maxStake = max; S.syncMaxStake = max; touched = true; }
       if (Number.isFinite(min) && min > 0) { S.cfg.minStake = min; touched = true; }
+      const profit = Number(d.profitCap);
+      if (Number.isFinite(profit) && profit > 0) { S.cfg.targetProfit = Math.floor(profit); touched = true; }
       if (typeof d.rebetEnabled === "boolean") { S.cfg.rebetEnabled = d.rebetEnabled; touched = true; }
       const rebets = Number(d.maxRebets);
       if (Number.isFinite(rebets) && rebets > 0) { S.cfg.maxRebets = Math.floor(rebets); touched = true; }
@@ -4755,9 +4844,10 @@
     try {
       const max = parseFloat(localStorage.getItem("sportly_max_stake") || "");
       const min = parseFloat(localStorage.getItem("sportly_min_stake") || "");
+      const profit = parseFloat(localStorage.getItem("sportly_profit_cap") || "");
       const rebet = localStorage.getItem("sportly_rebet");
-      if (max > 0 || min > 0 || rebet === "0" || rebet === "1") {
-        apply({ maxStake: max, minStake: min,
+      if (max > 0 || min > 0 || profit > 0 || rebet === "0" || rebet === "1") {
+        apply({ maxStake: max, minStake: min, profitCap: profit,
           rebetEnabled: rebet === "1" ? true : rebet === "0" ? false : undefined });
       }
     } catch (e) {}

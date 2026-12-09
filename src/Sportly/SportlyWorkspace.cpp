@@ -8,8 +8,10 @@
 #include <wrl/event.h>
 #include <dpapi.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
 #include <shlobj.h>
 #include <sstream>
+#include <fstream>
 #include <iomanip>
 #include <algorithm>
 #include <filesystem>
@@ -185,6 +187,94 @@ std::wstring AccountUrl(const SportlyAccount& account) {
 
 bool RectEmpty(const RECT& r) { return r.right <= r.left || r.bottom <= r.top; }
 
+/**
+ * Install the betting extension and navigate, keeping exactly one copy.
+ *
+ * WebView2 keys an unpacked extension by its folder path, so switching the
+ * source folder (Desktop\Sportly -> C-Browser\extensions, or an old dist\
+ * \unpacked build) installs a *second* extension with the same manifest name.
+ * Both content scripts then run in the same page: each keeps its own log state
+ * and they take turns painting the one #sbfb-log node, which is why a cleared
+ * log comes back a few seconds later. Add first (same path is idempotent),
+ * then remove every same-name copy except the one just added, and only then
+ * navigate so the first document sees a single content script.
+ */
+void InstallBettingExtensionAndNavigate(
+    const wil::com_ptr<ICoreWebView2Profile7>& profile,
+    const wil::com_ptr<ICoreWebView2>& webView,
+    const std::wstring& extensionPath,
+    const std::wstring& navigationUrl) {
+    auto navigate = [webView, navigationUrl]() {
+        if (webView) webView->Navigate(navigationUrl.c_str());
+    };
+
+    HRESULT installHr = profile->AddBrowserExtension(
+        extensionPath.c_str(),
+        Callback<ICoreWebView2ProfileAddBrowserExtensionCompletedHandler>(
+            [profile, webView, navigationUrl, navigate](HRESULT hr, ICoreWebView2BrowserExtension* extension) -> HRESULT {
+                if (FAILED(hr) || !extension) {
+                    Log("SportlyWorkspace: engine extension install failed hr=" + std::to_string(hr));
+                    navigate();
+                    return S_OK;
+                }
+                Log("SportlyWorkspace: engine extension installed");
+
+                wil::unique_cotaskmem_string addedId;
+                wil::unique_cotaskmem_string addedName;
+                if (FAILED(extension->get_Id(&addedId)) || FAILED(extension->get_Name(&addedName)) ||
+                    !addedId || !addedName) {
+                    navigate();
+                    return S_OK;
+                }
+                const std::wstring keepId = addedId.get();
+                const std::wstring keepName = addedName.get();
+
+                profile->GetBrowserExtensions(
+                    Callback<ICoreWebView2ProfileGetBrowserExtensionsCompletedHandler>(
+                        [navigate, keepId, keepName](HRESULT listHr, ICoreWebView2BrowserExtensionList* list) -> HRESULT {
+                            std::vector<wil::com_ptr<ICoreWebView2BrowserExtension>> duplicates;
+                            if (SUCCEEDED(listHr) && list) {
+                                UINT32 count = 0;
+                                list->get_Count(&count);
+                                for (UINT32 i = 0; i < count; ++i) {
+                                    wil::com_ptr<ICoreWebView2BrowserExtension> candidate;
+                                    if (FAILED(list->GetValueAtIndex(i, candidate.put())) || !candidate) continue;
+                                    wil::unique_cotaskmem_string id;
+                                    wil::unique_cotaskmem_string name;
+                                    if (FAILED(candidate->get_Id(&id)) || FAILED(candidate->get_Name(&name))) continue;
+                                    if (keepName == name.get() && keepId != id.get()) {
+                                        duplicates.push_back(std::move(candidate));
+                                    }
+                                }
+                            }
+                            if (duplicates.empty()) {
+                                navigate();
+                                return S_OK;
+                            }
+                            Log("SportlyWorkspace: removing " + std::to_string(duplicates.size()) +
+                                " duplicate betting extension(s)");
+                            auto remaining = std::make_shared<size_t>(duplicates.size());
+                            for (auto& duplicate : duplicates) {
+                                auto held = duplicate;
+                                duplicate->Remove(
+                                    Callback<ICoreWebView2BrowserExtensionRemoveCompletedHandler>(
+                                        [navigate, remaining, held](HRESULT) -> HRESULT {
+                                            (void)held;
+                                            if (--*remaining == 0) navigate();
+                                            return S_OK;
+                                        }).Get());
+                            }
+                            return S_OK;
+                        }).Get());
+                return S_OK;
+            }).Get());
+
+    if (FAILED(installHr)) {
+        Log("SportlyWorkspace: engine extension install request failed hr=" + std::to_string(installHr));
+        navigate();
+    }
+}
+
 } // namespace
 
 SportlyWorkspace::SportlyWorkspace(HWND parent, std::shared_ptr<SqliteStore> store)
@@ -206,6 +296,8 @@ SportlyWorkspace::SportlyWorkspace(HWND parent, std::shared_ptr<SqliteStore> sto
 }
 
 SportlyWorkspace::~SportlyWorkspace() {
+    if (m_hwnd) WTSUnRegisterSessionNotification(m_hwnd);
+    KillTimer(m_hwnd, kVpsTimer);
     SavePanelSession();
     for (auto& panel : m_panels) {
         if (panel && panel->controller) {
@@ -253,15 +345,21 @@ bool SportlyWorkspace::Create() {
         if (v.empty()) return def;
         try { return std::stod(v); } catch (...) { return def; }
     };
-    m_settings.syncScroll = flag("sync_scroll", true);
+    m_settings.syncScroll = flag("sync_scroll", false);
     m_settings.directBet = flag("direct_bet", true);
     m_settings.autoLogin = flag("auto_login", true);
     m_settings.loadEngineExtension = flag("engine_ext", true);
     m_settings.maxStake = num("max_stake", 0.0);
     m_settings.minStake = num("min_stake", 0.0);
+    m_settings.profitCap = num("profit_cap", 7000.0);
     m_settings.rebetEnabled = flag("rebet", false);
     m_settings.resetIntervalMs = static_cast<int>(num("reset_ms", 400.0));
+    m_sideWidth = static_cast<int>(num("side_width", static_cast<double>(kSidebarWidth)));
+    m_agentWidth = static_cast<int>(num("agent_width", static_cast<double>(kAgentWidth)));
     m_settings.autoRebet = flag("auto_reset", false);
+    // The agent dock starts collapsed; once the user opens it, remember that
+    // choice for the next launch.
+    m_agentVisible = flag("agent_visible", false);
 
     if (m_store) {
         // The bundled SQLite is built with SQLITE_OMIT_AUTOINCREMENT. A table
@@ -315,6 +413,10 @@ bool SportlyWorkspace::Create() {
         }
     }
 
+    m_store->Execute("CREATE TABLE IF NOT EXISTS vps_runs (id INTEGER PRIMARY KEY, started_utc TEXT, finished_utc TEXT, status TEXT, duration_min INTEGER);", {});
+    m_store->Execute("CREATE TABLE IF NOT EXISTS vps_checks (run_id INTEGER, seq INTEGER, utc TEXT, elapsed_ms INTEGER, disconnected INTEGER, ok INTEGER, detail TEXT);", {});
+    m_store->Execute("UPDATE vps_runs SET status='incomplete' WHERE status='running';", {});
+    WTSRegisterSessionNotification(m_hwnd, NOTIFY_FOR_THIS_SESSION);
     LoadAccounts();
     AddLog(L"Sportly Multiview ready. Add an account, then open its panel.");
 
@@ -323,9 +425,10 @@ bool SportlyWorkspace::Create() {
 }
 
 void SportlyWorkspace::ResizeToParent() {
-    if (!m_hwnd || !m_parent) return;
+    if (!m_hwnd || !m_parent || IsIconic(m_parent)) return;
     RECT rc{};
     GetClientRect(m_parent, &rc);
+    if (rc.right <= 0 || rc.bottom <= 0) return;
     RECT cur{};
     GetClientRect(m_hwnd, &cur);
     if (cur.right != rc.right || cur.bottom != rc.bottom) {
@@ -374,7 +477,27 @@ LRESULT SportlyWorkspace::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) 
             DeleteObject(brush);
             return 1;
         }
+        case WM_WTSSESSION_CHANGE:
+            if (wParam == WTS_REMOTE_DISCONNECT || wParam == WTS_CONSOLE_DISCONNECT) {
+                if (!m_vpsDisconnected) {
+                    m_vpsDisconnected = true;
+                    if (!m_vpsRunning) HandleCommand("vps_start", "{\"auto\":true}", false);
+                    VpsResult(true, "session disconnected");
+                }
+            } else if (wParam == WTS_REMOTE_CONNECT || wParam == WTS_CONSOLE_CONNECT) {
+                if (m_vpsDisconnected) {
+                    m_vpsDisconnected = false;
+                    VpsResult(true, "session connected");
+                    if (m_vpsRunning && m_vpsAuto) {
+                        m_vpsRunning=false; m_vpsPending=false; KillTimer(m_hwnd,kVpsTimer);
+                        m_store->Execute("UPDATE vps_runs SET status='finished',finished_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",{std::to_string(m_vpsRunId)});
+                        SendUiState();
+                    }
+                }
+            }
+            return 0;
         case WM_TIMER:
+            if (wParam == kVpsTimer) { VpsTick(); return 0; }
             if (wParam == kSelfTestTimer) {
                 KillTimer(m_hwnd, kSelfTestTimer);
                 RunAgentSelfTest();
@@ -708,6 +831,12 @@ void SportlyWorkspace::HandleAgentMessage(const std::string& json) {
     if (doc.get_object().get(obj) != simdjson::SUCCESS) return;
 
     std::string_view type;
+    if (obj["cmd"].get_string().get(type) == simdjson::SUCCESS) {
+        // The agent panel also carries its own resize handle, which speaks the
+        // same command vocabulary as the docked UI views.
+        HandleCommand(std::string(type), json, false);
+        return;
+    }
     if (obj["type"].get_string().get(type) != simdjson::SUCCESS || type != "agent") return;
 
     std::string id, tool, argsJson;
@@ -734,7 +863,11 @@ void SportlyWorkspace::SendAgentResult(const std::string& id, bool ok, const std
 void SportlyWorkspace::ToggleAgentPanel() {
     m_agentVisible = !m_agentVisible;
     if (m_agentController) m_agentController->put_IsVisible(m_agentVisible ? TRUE : FALSE);
+    if (m_store) {
+        m_store->SetConfig("sportly_mv_agent_visible", m_agentVisible ? "1" : "0");
+    }
     Layout();
+    SendUiState();
 }
 
 std::string SportlyWorkspace::HandleAgentCommand(const std::string& cmd, const std::string& argsJson) {
@@ -874,6 +1007,7 @@ std::string SportlyWorkspace::HandleAgentCommand(const std::string& cmd, const s
 
         panel->controller->put_ZoomFactor(factor);
         panel->zoomFactor = factor;
+        PushZoomToPanel(panel);
 
         std::ostringstream out;
         out << "{\"ok\":true,\"zoom\":" << factor
@@ -908,9 +1042,9 @@ void SportlyWorkspace::Layout() {
     auto scaled = [s](int value) { return static_cast<int>(std::lround(value * s)); };
 
     int topH = std::min(scaled(kTopBarHeight), h);
-    int sideW = std::min(scaled(kSidebarWidth), std::max(scaled(200), w / 3));
+    int sideW = std::min(scaled(m_sideWidth), std::max(scaled(200), w / 3));
     int agentW = (m_agentController && m_agentVisible)
-                     ? std::min(scaled(kAgentWidth), std::max(scaled(280), w / 4))
+                     ? std::min(scaled(m_agentWidth), std::max(scaled(280), w / 4))
                      : 0;
 
     {
@@ -1213,25 +1347,8 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
                             SUCCEEDED(profile->QueryInterface(IID_PPV_ARGS(&profile7))) && profile7) {
                             auto navigationView = raw->webView;
                             std::wstring navigationUrl = targetUrl;
-                            HRESULT installHr = profile7->AddBrowserExtension(
-                                extPath.c_str(),
-                                Callback<ICoreWebView2ProfileAddBrowserExtensionCompletedHandler>(
-                                    [navigationView, navigationUrl](HRESULT hr, ICoreWebView2BrowserExtension* ext) -> HRESULT {
-                                        if (FAILED(hr) || !ext) {
-                                            Log("SportlyWorkspace: engine extension install failed hr=" + std::to_string(hr));
-                                        } else {
-                                            Log("SportlyWorkspace: engine extension installed");
-                                        }
-                                        // The first navigation must happen after installation, so
-                                        // content scripts are available on the first game page load.
-                                        navigationView->Navigate(navigationUrl.c_str());
-                                        return S_OK;
-                                    }
-                                ).Get());
-                            navigateAfterExtension = SUCCEEDED(installHr);
-                            if (FAILED(installHr)) {
-                                Log("SportlyWorkspace: engine extension install request failed hr=" + std::to_string(installHr));
-                            }
+                            InstallBettingExtensionAndNavigate(profile7, navigationView, extPath, navigationUrl);
+                            navigateAfterExtension = true;
                         }
                     }
                 }
@@ -1302,6 +1419,7 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
                 if (ok && p->controller && p->zoomFactor > 0.0) {
                     // Re-apply the user's zoom to the freshly loaded document.
                     p->controller->put_ZoomFactor(p->zoomFactor);
+                    PushZoomToPanel(p);
                     if (std::abs(p->zoomFactor - 1.0) > 1e-6) {
                         Log("SportlyWorkspace: zoom x" + std::to_string(p->zoomFactor) + " restored after navigation (panel " +
                             std::to_string(p->panelId) + ")");
@@ -1369,6 +1487,7 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
                                     Log("SportlyWorkspace: zoom changed to x" + std::to_string(zoom) +
                                         " (panel " + std::to_string(p->panelId) + ")");
                                 }
+                                PushZoomToPanel(p);
                             }
                         }
                     }
@@ -1443,10 +1562,20 @@ void SportlyWorkspace::ApplyRulesToPanel(SportlyPanel* panel) {
        << "\"directBet\":" << (m_settings.directBet ? "true" : "false")
        << ",\"maxStake\":" << m_settings.maxStake
        << ",\"minStake\":" << m_settings.minStake
+       << ",\"profitCap\":" << m_settings.profitCap
        << ",\"rebetEnabled\":" << (m_settings.rebetEnabled ? "true" : "false")
        << ",\"autoReset\":" << (m_settings.autoRebet ? "true" : "false")
        << ",\"resetIntervalMs\":" << m_settings.resetIntervalMs
        << "}}";
+    SendToPanel(panel, ss.str());
+}
+
+void SportlyWorkspace::PushZoomToPanel(SportlyPanel* panel) {
+    if (!panel) return;
+    double z = panel->zoomFactor;
+    if (!(z > 0.0)) z = 1.0;
+    std::ostringstream ss;
+    ss << "{\"cmd\":\"set_zoom\",\"zoom\":" << z << "}";
     SendToPanel(panel, ss.str());
 }
 
@@ -1641,7 +1770,28 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         return v;
     };
 
-    if (cmd == "ui_ready") {
+    if (cmd == "vps_show") {
+        SendToUi("{\"type\":\"vps_show\"}");
+    } else if (cmd == "vps_start") {
+        if (!m_vpsRunning && m_store) {
+            m_vpsAuto = getBool("auto", false);
+            m_vpsMinutes = m_vpsAuto ? 0 : static_cast<int>(std::clamp<int64_t>(getInt("minutes", 60), 5, 60));
+            m_vpsSequence = 0; m_vpsStarted = GetTickCount64(); m_vpsPending = false;
+            auto r = m_store->Execute("INSERT INTO vps_runs(started_utc,status,duration_min) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ','now'),'running',?)", {std::to_string(m_vpsMinutes)});
+            if (r.success) { m_vpsRunId = r.lastInsertRowId; m_vpsRunning = true; SetTimer(m_hwnd, kVpsTimer, 1000, nullptr); VpsTick(); }
+        }
+        SendUiState();
+    } else if (cmd == "vps_stop") {
+        if (m_vpsRunning) { m_vpsRunning = false; m_vpsPending = false; KillTimer(m_hwnd,kVpsTimer); m_store->Execute("UPDATE vps_runs SET status='stopped',finished_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", {std::to_string(m_vpsRunId)}); }
+        SendUiState();
+    } else if (cmd == "vps_export") {
+        auto rows=m_store->Query("SELECT seq,utc,elapsed_ms,disconnected,ok,detail FROM vps_checks WHERE run_id=(SELECT id FROM vps_runs ORDER BY id DESC LIMIT 1) ORDER BY seq", {});
+        if (rows.success) {
+            std::filesystem::path path=m_dataRoot; path /= L"vps-test-results.json";
+            std::ofstream out(path,std::ios::binary); out << rows.jsonResult;
+            AddLog(L"VPS results saved: " + path.wstring());
+        }
+    } else if (cmd == "ui_ready") {
         SendUiState();
     } else if (cmd == "apply_url" || cmd == "apply_url_all") {
         ApplyUrlToAll(getStr("url", L""));
@@ -1654,10 +1804,27 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
             SavePanelSession();
             SendUiState();
         }
+    } else if (cmd == "set_side_width" || cmd == "set_agent_width") {
+        // Drag handles stream widths while the pointer moves; only the final
+        // position is written to the store so a drag is not a burst of writes.
+        const bool isSide = cmd == "set_side_width";
+        const int requested = static_cast<int>(getInt("width", isSide ? m_sideWidth : m_agentWidth));
+        const bool commit = getBool("commit", false);
+        const int lo = isSide ? 220 : 260;
+        const int hi = isSide ? 720 : 900;
+        const int w = std::clamp(requested, lo, hi);
+        if (isSide) m_sideWidth = w; else m_agentWidth = w;
+        Layout();
+        if (commit && m_store) {
+            m_store->SetConfig(isSide ? "sportly_mv_side_width" : "sportly_mv_agent_width",
+                               std::to_string(w));
+        }
     } else if (cmd == "reload_all") {
         ReloadAll();
     } else if (cmd == "open_all") {
         OpenAllAccounts();
+    } else if (cmd == "toggle_agent") {
+        ToggleAgentPanel();
     } else if (cmd == "close_all") {
         std::vector<int64_t> ids;
         for (auto& p : m_panels) if (p) ids.push_back(p->panelId);
@@ -1766,6 +1933,7 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         else if (k == "autoRebet") { m_settings.autoRebet = getBool("value", false); any = true; }
         else if (k == "maxStake") { m_settings.maxStake = getNum("value", 0); any = true; }
         else if (k == "minStake") { m_settings.minStake = getNum("value", 0); any = true; }
+        else if (k == "profitCap") { m_settings.profitCap = getNum("value", 0); any = true; }
         else if (k == "rebetEnabled") { m_settings.rebetEnabled = getBool("value", false); any = true; }
         else if (k == "resetIntervalMs") { m_settings.resetIntervalMs = static_cast<int>(getNum("value", 400)); any = true; }
         if (!any) return;
@@ -1780,6 +1948,7 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
             else if (k == "autoRebet") put(m_settings.autoRebet ? "1" : "0");
             else if (k == "maxStake") put(std::to_string(m_settings.maxStake));
             else if (k == "minStake") put(std::to_string(m_settings.minStake));
+            else if (k == "profitCap") put(std::to_string(m_settings.profitCap));
             else if (k == "rebetEnabled") put(m_settings.rebetEnabled ? "1" : "0");
             else if (k == "resetIntervalMs") put(std::to_string(m_settings.resetIntervalMs));
         }
@@ -1941,12 +2110,72 @@ void SportlyWorkspace::SendUiState() {
     }
 }
 
+void SportlyWorkspace::VpsResult(bool ok, const std::string& detail) {
+    if (!m_vpsRunning) return;
+    m_store->Execute("INSERT INTO vps_checks(run_id,seq,utc,elapsed_ms,disconnected,ok,detail) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,?,?,?)",
+        {std::to_string(m_vpsRunId),std::to_string(++m_vpsSequence),std::to_string(GetTickCount64()-m_vpsStarted),m_vpsDisconnected ? "1" : "0",ok ? "1" : "0",detail});
+    SendUiState();
+}
+
+void SportlyWorkspace::VpsTick() {
+    if (!m_vpsRunning) return;
+    const ULONGLONG now = GetTickCount64();
+    if (m_vpsMinutes > 0 && now-m_vpsStarted >= static_cast<ULONGLONG>(m_vpsMinutes)*60000) {
+        m_vpsRunning=false; m_vpsPending=false; KillTimer(m_hwnd,kVpsTimer);
+        m_store->Execute("UPDATE vps_runs SET status='finished',finished_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",{std::to_string(m_vpsRunId)});
+        SendUiState(); return;
+    }
+    if (m_vpsPending) {
+        if (now-m_vpsPendingAt >= 5000) { m_vpsPending=false; VpsResult(false,"browser check timed out"); }
+        return;
+    }
+    if (m_vpsSequence && now-m_vpsPendingAt < 10000) return;
+    m_vpsPending=true; m_vpsPendingAt=now;
+    if (!m_topWebView) { m_vpsPending=false; VpsResult(false,"browser unavailable"); return; }
+    // The control deck contains an inert fixture. CDP sends trusted input to it.
+    const std::wstring setup=L"(function(){var x=document.getElementById('vpsFixture');if(!x){x=document.createElement('input');x.id='vpsFixture';x.style.cssText='position:absolute;left:2px;top:2px;width:8px;height:8px;opacity:.01';document.body.appendChild(x)}x.value='';x.focus();return true})()";
+    m_topWebView->ExecuteScript(setup.c_str(),
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([this](HRESULT hr,LPCWSTR) -> HRESULT {
+            if (!m_vpsRunning || !m_vpsPending) return S_OK;
+            if (FAILED(hr)) { m_vpsPending=false; VpsResult(false,"fixture setup failed"); return S_OK; }
+            const wchar_t* method=L"Input.dispatchKeyEvent";
+            const wchar_t* params=L"{\"type\":\"char\",\"text\":\"v\"}";
+            m_topWebView->CallDevToolsProtocolMethod(method,params,
+                Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([this](HRESULT inputHr,LPCWSTR) -> HRESULT {
+                    if (!m_vpsRunning || !m_vpsPending) return S_OK;
+                    if (FAILED(inputHr)) { m_vpsPending=false; VpsResult(false,"browser input failed"); return S_OK; }
+                    m_topWebView->ExecuteScript(L"document.getElementById('vpsFixture')?.value==='v'",
+                        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([this](HRESULT verifyHr,LPCWSTR value) -> HRESULT {
+                            if (!m_vpsRunning || !m_vpsPending) return S_OK;
+                            m_vpsPending=false;
+                            VpsResult(SUCCEEDED(verifyHr) && value && wcscmp(value,L"true")==0,
+                                      SUCCEEDED(verifyHr) && value && wcscmp(value,L"true")==0 ? "browser input verified" : "browser input mismatch");
+                            return S_OK;
+                        }).Get());
+                    return S_OK;
+                }).Get());
+            return S_OK;
+        }).Get());
+}
+
+std::string SportlyWorkspace::BuildVpsJson() {
+    auto run=m_store->Query("SELECT id,started_utc,finished_utc,status,duration_min FROM vps_runs ORDER BY id DESC LIMIT 1",{});
+    auto checks=m_store->Query("SELECT seq,utc,elapsed_ms,disconnected,ok,detail FROM vps_checks WHERE run_id=(SELECT id FROM vps_runs ORDER BY id DESC LIMIT 1) ORDER BY seq DESC LIMIT 30",{});
+    auto stats=m_store->Query("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END),0) AS failures, COALESCE(SUM(CASE WHEN disconnected=1 THEN 1 ELSE 0 END),0) AS disconnected_checks, COALESCE(MAX(gap),0) AS max_gap_ms, COALESCE(MAX(CASE WHEN disconnected=1 THEN elapsed_ms END)-MIN(CASE WHEN disconnected=1 THEN elapsed_ms END),0) AS disconnected_span_ms FROM (SELECT ok,disconnected,elapsed_ms-LAG(elapsed_ms) OVER (ORDER BY seq) AS gap FROM vps_checks WHERE run_id=(SELECT id FROM vps_runs ORDER BY id DESC LIMIT 1))",{});
+    return "{\"running\":"+std::string(m_vpsRunning?"true":"false")+
+      ",\"stats\":"+(stats.success?stats.jsonResult:"[]")+
+      ",\"run\":"+(run.success?run.jsonResult:"[]")+
+      ",\"checks\":"+(checks.success?checks.jsonResult:"[]")+"}";
+}
+
 std::string SportlyWorkspace::BuildStateJson() {
     std::ostringstream ss;
     ss << "{\"type\":\"state\",\"focusId\":" << m_focusId
+       << ",\"agentVisible\":" << (m_agentVisible ? "true" : "false")
        << ",\"accounts\":" << BuildAccountsJson()
        << ",\"panels\":" << BuildPanelsJson()
        << ",\"settings\":" << BuildSettingsJson()
+       << ",\"vps\":" << BuildVpsJson()
        << ",\"log\":[";
     bool first = true;
     for (const auto& line : m_log) {
@@ -2019,6 +2248,7 @@ std::string SportlyWorkspace::BuildSettingsJson() {
        << ",\"loadEngineExtension\":" << (m_settings.loadEngineExtension ? "true" : "false")
        << ",\"maxStake\":" << m_settings.maxStake
        << ",\"minStake\":" << m_settings.minStake
+       << ",\"profitCap\":" << m_settings.profitCap
        << ",\"rebetEnabled\":" << (m_settings.rebetEnabled ? "true" : "false")
        << ",\"resetIntervalMs\":" << m_settings.resetIntervalMs
        << ",\"autoRebet\":" << (m_settings.autoRebet ? "true" : "false")

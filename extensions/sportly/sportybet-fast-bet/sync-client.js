@@ -113,13 +113,8 @@
           return qRole;
         }
         const saved = sessionStorage.getItem("sbfb_sync_role");
-        if (saved && (saved === "master" || saved === "follower" || saved === "independent")) {
+        if (sessionStorage.getItem("sbfb_sync_role_manual") === "1" && saved && (saved === "master" || saved === "follower" || saved === "independent")) {
           return saved;
-        }
-        // If the instance base is inst-1 or run1, default to master; otherwise independent
-        const id = this.instanceBaseId || "";
-        if (id.endsWith("1") || id.includes("run1") || id.includes("inst-1")) {
-          return "master";
         }
       } catch (_) {}
       return "independent";

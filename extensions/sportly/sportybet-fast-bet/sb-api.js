@@ -24,6 +24,11 @@
     const ts = Date.now();
     const value = Math.round(stake * API_STAKE_UNIT);
     const selectionId = p => `uof:${p.product}/${p.sport}/${p.marketId}/${p.outcomeId}${p.specifier ? "?" + p.specifier : ""}`;
+    const multiple = picks.length > 1;
+    const bet = { selectedSystems: [picks.length], stake: { value } };
+    if (!multiple) bet.selectionRefs = [{ selectionIndex: 0 }];
+    const subBizType = (picks.some(p => Number(p.product) === 1) ? 2 : 0)
+      + (picks.some(p => Number(p.product) === 3) ? 1 : 0);
     return {
       bizType: 1,
       ticket: {
@@ -32,11 +37,11 @@
           lfbBoost: false, probability: String(p.probability || "0"),
           banker: false, isRelatedBet: false, betPosition: 5, searchBar: false
         })),
-        bets: [{ selectedSystems: [picks.length], stake: { value }, selectionRefs: picks.map((_, selectionIndex) => ({ selectionIndex })) }]
+        bets: [bet]
       },
       isBonusFactor: false,
-      orderType: 1,
-      subBizType: 2,
+      orderType: multiple ? 2 : 1,
+      subBizType,
       ticketTracking: { selections: picks.map(p => ({ eventId: p.eventId, id: selectionId(p), lastUpdateTime: ts })) },
       actualPayAmount: value,
       paymentType: 0,
@@ -55,9 +60,38 @@
   }
   SB.pageEventId = pageEventId;
 
+  // SportyBet publishes the same event once per product: product 1 carries the
+  // live board, product 3 the pre-match board. A not-started event still answers
+  // product 1 with a small live-style shell ("Rest of First Half ...", player
+  // props), so returning the first non-empty answer hid every pre-match market
+  // the user picked — Over/Under total=0.5, 1X2 and the rest live on product 3
+  // only. Merge the boards instead, tagging each market with its product.
+  function mergeEventBoards(hits) {
+    if (hits.length === 1) {
+      const only = hits[0];
+      return only.markets.every((m) => m.product != null)
+        ? only
+        : { ...only, markets: only.markets.map((m) => ({ ...m, product: only._sportlyProductId })) };
+    }
+    const seen = new Set();
+    const markets = [];
+    for (const hit of hits) {
+      for (const m of hit.markets) {
+        const sig = `${m.id}|${m.specifier || ""}`;
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        markets.push(m.product != null ? m : { ...m, product: hit._sportlyProductId });
+      }
+    }
+    return { ...hits[0], markets };
+  }
+
   async function apiEvent(eventId, includePrematch = false) {
     if (!eventId) return null;
-    for (const productId of includePrematch ? [1, 3, 2] : [1]) {
+    // Fetch the boards in parallel: probing them one at a time added a round
+    // trip per product to a time-critical strike, and a single stalled response
+    // hid the board that actually carried the picked market.
+    const boards = await Promise.all((includePrematch ? [1, 3, 2] : [1]).map(async (productId) => {
       try {
         const res = await fetch(`/api/ng/factsCenter/event?productId=${productId}&eventId=${encodeURIComponent(eventId)}&_t=${Date.now()}`, {
           credentials: "include",
@@ -65,29 +99,42 @@
         });
         const j = await res.json().catch(() => null);
         if (j && j.bizCode === 10000 && j.data && j.data.eventId && Array.isArray(j.data.markets) && j.data.markets.length) {
-          if (j.data.sport && j.data.sport.id) S._apiSport = j.data.sport.id;
-          S._apiEvId = eventId;
           return { ...j.data, _sportlyProductId: productId };
         }
       } catch (_) {}
+      return null;
+    }));
+    const hits = boards.filter(Boolean);
+    if (hits.length) {
+      const sport = hits.find((h) => h.sport && h.sport.id);
+      if (sport) S._apiSport = sport.sport.id;
+      S._apiEvId = eventId;
+      return mergeEventBoards(hits);
     }
 
-    const once = (sid) => fetch(`/api/ng/factsCenter/wapConfigurableIndexLiveEvents?sportId=${encodeURIComponent(sid)}`, { credentials: "include", headers: API_HDRS })
+    // A pre-match event is absent from the live index, so when this is an
+    // aux pick also probe the pre-match index. The per-event factsCenter call
+    // above is the primary path; this is the fallback for events it misses.
+    const once = (sid, kind = "Live") => fetch(`/api/ng/factsCenter/wapConfigurableIndex${kind}Events?sportId=${encodeURIComponent(sid)}`, { credentials: "include", headers: API_HDRS })
       .then((r) => r.json())
       .then((j) => ({ sid, ev: ((j && j.data) || []).find((e) => e.eventId === eventId) || null }))
       .catch(() => ({ sid, ev: null }));
+    const kinds = includePrematch ? ["Live", "Prematch"] : ["Live"];
     if (S._apiSport && S._apiEvId === eventId) {
-      const hit = await once(S._apiSport);
-      if (hit.ev) return hit.ev;
+      for (const kind of kinds) {
+        const hit = await once(S._apiSport, kind);
+        if (hit.ev) return hit.ev;
+      }
     }
     const list = await fetch("/api/ng/factsCenter/sportList", { credentials: "include", headers: API_HDRS }).then((r) => r.json()).catch(() => null);
     const ids = ((list && list.data) || []).map((s) => s.id).filter(Boolean);
     if (!ids.length) return null;
-    const found = await Promise.any(ids.map(async (sid) => {
-      const hit = await once(sid);
+    const probes = ids.flatMap((sid) => kinds.map((kind) => async () => {
+      const hit = await once(sid, kind);
       if (!hit.ev) throw new Error("event absent");
       return hit;
-    })).catch(() => null);
+    }));
+    const found = await Promise.any(probes.map((probe) => probe())).catch(() => null);
     if (!found) return null;
     S._apiSport = found.sid;
     S._apiEvId = eventId;
@@ -253,26 +300,103 @@
     if (!desc || !desc.eventId || !desc.marketTitle || !desc.label) return null;
     const ev = await apiEvent(desc.eventId, true);
     if (!ev || !Array.isArray(ev.markets)) return null;
+
     const keyId = desc.marketId || (String(desc.marketKey || "").match(/(?:market-)?(\d+)/) || [])[1];
-    const markets = ev.markets.filter(m => titleMatches(m.desc, desc.marketTitle)
-      && (!Object.prototype.hasOwnProperty.call(desc, "specifier") || String(m.specifier || "") === String(desc.specifier || "")));
-    const keyed = keyId ? markets.filter(m => String(m.id) === String(keyId)) : markets;
-    const matchingOdds = keyed.filter(m => (m.outcomes || []).some(o => Number(desc.odds) > 1 && Math.abs(Number(o.odds) - Number(desc.odds)) < 0.02));
-    const market = keyed.length === 1 ? keyed[0] : matchingOdds.length === 1 ? matchingOdds[0] : null;
-    if (!market) return null;
-    const label = String(desc.label).trim().toLowerCase();
-    const outcomes = market.outcomes || [];
-    const exact = outcomes.find(o => String(o.desc || "").trim().toLowerCase() === label);
-    const prefix = outcomes.filter(o => label.startsWith(String(o.desc || "").trim().toLowerCase()) && String(o.desc || "").trim());
+    const descSpec = String(desc.specifier || "").trim();
     const op = String(desc.dataOp || "").toLowerCase();
-    const opSide = /(?:^|[-_])(home|away|draw|none|over|under)(?:$|[-_])/.exec(op);
-    const side = opSide && (opSide[1] === "none" ? "draw" : opSide[1]);
-    const sideMatches = side ? outcomes.filter(o => String(o.desc || "").trim().toLowerCase().startsWith(side)) : [];
+    const goalNumber = (text) => {
+      if (!text) return null;
+      const str = String(text).toLowerCase();
+      const m = str.match(/(\d+)(?:st|nd|rd|th)\s*goal/i)
+        || str.match(/goal\s*(?:nr\.?|no\.?|#)?\s*(\d+)/i)
+        || str.match(/(?:^|\D)(\d+)\s*goal/i);
+      return m ? parseInt(m[1], 10) : null;
+    };
+    const lineNumber = (text) => {
+      if (!text) return null;
+      const m = String(text).match(/(?:over|under|total|handicap|spread)?\s*(\d+\.\d+)/i);
+      return m ? m[1] : null;
+    };
+    const targetGoal = goalNumber(desc.marketTitle)
+      ?? (op.match(/(\d+)(?:st|nd|rd|th)[-_ ]*goal/) || [])[1]
+      ?? null;
+    const targetLine = lineNumber(desc.marketTitle)
+      ?? (op.match(/(?:over|under)[-_ ]?(\d+(?:\.\d+)?)/) || [])[1]
+      ?? null;
+    const targetHandicap = (op.match(/handicap[-_ ]([0-9]+:[0-9]+)/) || [])[1] || null;
+    const opSide = ((op.match(/(?:^|[-_])(home|away|draw|none|over|under)(?:$|[-_])/) || [])[1] || "");
+    const wantedSide = opSide === "none" ? "draw" : opSide;
+
+    const sameTitle = ev.markets.filter((m) => titleMatches(m.desc, desc.marketTitle));
+    // "1st Half - <Team> Over/Under" also contains "Over/Under", so a loose
+    // title match alone can land on the wrong market. Prefer markets whose name
+    // is exactly the picked title; fall back to the loose set only when no
+    // market is named that way (e.g. "Handicap" vs "Handicap 0:2").
+    const wantTitle = String(desc.marketTitle || "").trim().toLowerCase();
+    const exactTitle = sameTitle.filter((m) => String(m.desc || "").trim().toLowerCase() === wantTitle);
+    const titlePool = exactTitle.length ? exactTitle : sameTitle;
+    let markets = descSpec ? titlePool.filter((m) => String(m.specifier || "").trim() === descSpec) : titlePool;
+    // A stored specifier can go stale (a line moves, or the format differs
+    // between products). It narrows the pool, never hides the market.
+    if (!markets.length) markets = titlePool;
+    let pool = keyId ? markets.filter((m) => String(m.id) === String(keyId)) : markets;
+    if (!pool.length) pool = markets;
+
+    // A title like "Over/Under" or "Handicap" names many lines. Resolve the
+    // exact line from the picked outcome's data-op before falling back to odds,
+    // because odds move between picking and sending.
+    const specOf = (m) => String(m.specifier || "").toLowerCase();
+    if (pool.length > 1 && targetGoal != null) {
+      const exactGoal = pool.filter((m) => {
+        const specGoal = (specOf(m).match(/goalnr=(\d+)/) || [])[1];
+        return specGoal != null && Number(specGoal) === Number(targetGoal);
+      });
+      if (exactGoal.length) pool = exactGoal;
+    }
+    if (pool.length > 1 && targetLine != null) {
+      const exactLine = pool.filter((m) => {
+        const specLine = (specOf(m).match(/total=(\d+(?:\.\d+)?)/) || [])[1];
+        return specLine != null && Math.abs(Number(specLine) - Number(targetLine)) < 0.0001;
+      });
+      if (exactLine.length) pool = exactLine;
+    }
+    if (pool.length > 1 && targetHandicap) {
+      const exactHandicap = pool.filter((m) => specOf(m).includes(targetHandicap.toLowerCase())
+        || (m.outcomes || []).some((o) => String(o.desc || "").includes(targetHandicap)));
+      if (exactHandicap.length) pool = exactHandicap;
+    }
+    if (pool.length > 1 && desc.outcomeId) {
+      const withOutcome = pool.filter((m) => (m.outcomes || []).some((o) => String(o.id) === String(desc.outcomeId)));
+      if (withOutcome.length) pool = withOutcome;
+    }
+
+    const matchingOdds = pool.filter((m) => (m.outcomes || []).some((o) => Number(desc.odds) > 1 && Math.abs(Number(o.odds) - Number(desc.odds)) < 0.02));
+    let market = pool.length === 1 ? pool[0] : matchingOdds.length === 1 ? matchingOdds[0] : null;
+    if (!market && pool.length > 1) {
+      const l = String(desc.label || "").trim().toLowerCase();
+      const byLabel = pool.filter((m) => (m.outcomes || []).some((o) => {
+        const od = String(o.desc || "").trim().toLowerCase();
+        return !!od && (od === l || l.startsWith(od) || od.startsWith(l));
+      }));
+      if (byLabel.length === 1) market = byLabel[0];
+    }
+    if (!market) return null;
+
+    // DOM outcome labels carry the price ("Home   2.85", "No   1.10", "1.03");
+    // strip it so the label can still be compared with the API description.
+    const label = String(desc.label || "").replace(/\s*\d+(?:\.\d+)?\s*$/, "").trim().toLowerCase();
+    const outcomes = market.outcomes || [];
+    const exact = outcomes.find((o) => {
+      const od = String(o.desc || "").trim().toLowerCase();
+      return od === label || (!!label && od.startsWith(label));
+    });
+    const prefix = outcomes.filter((o) => label.startsWith(String(o.desc || "").trim().toLowerCase()) && String(o.desc || "").trim());
+    const sideMatches = wantedSide ? outcomes.filter((o) => String(o.desc || "").trim().toLowerCase().startsWith(wantedSide)) : [];
     const bySide = sideMatches.length === 1 ? sideMatches[0] : null;
-    const byOdds = outcomes.filter(o => Number(desc.odds) > 1 && Math.abs(Number(o.odds) - Number(desc.odds)) < 0.02);
+    const byOdds = outcomes.filter((o) => Number(desc.odds) > 1 && Math.abs(Number(o.odds) - Number(desc.odds)) < 0.02);
     const byIndex = Number.isInteger(desc.index) && desc.index >= 0 ? outcomes[desc.index] : null;
     const outcome = desc.outcomeId
-      ? outcomes.find(o => String(o.id) === String(desc.outcomeId))
+      ? outcomes.find((o) => String(o.id) === String(desc.outcomeId))
       : exact || bySide || (prefix.length === 1 ? prefix[0] : null)
         || (byOdds.length === 1 ? byOdds[0] : null)
         || (byIndex && byOdds.includes(byIndex) ? byIndex : null);
@@ -286,6 +410,7 @@
   };
 
   SB.savedAuxPick = function savedAuxPick() {
+    if (S.auxReady) return Promise.resolve(S.auxPick || null);
     return new Promise((resolve, reject) => {
       try {
         chrome.storage.local.get({ sbfbAuxPick: null }, r => {
@@ -385,25 +510,36 @@
   };
   SB.prepareApiOrder = async function prepareApiOrder(team, timing) {
     const start = orderNow();
+    let auxReadError = null;
     const [pick, auxDesc, session] = await Promise.all([
       SB.apiSelection(team).finally(() => { timing.selectionMs = Math.round(orderNow() - start); }),
-      SB.savedAuxPick().catch(e => {
-        log("API: aux setting unavailable — using active game only: " + e.message, "warn");
-        toast("Aux setting unavailable — active game only", "warning");
-        return null;
-      }),
+      SB.savedAuxPick().catch(e => { auxReadError = e; return null; }),
       SB.apiSession().then(sess => ({ sess }), err => ({ err }))
         .finally(() => { timing.sessionMs = Math.round(orderNow() - start); })
     ]);
+    // A saved aux leg is part of the bet the user asked for. If it cannot be
+    // re-quoted, dropping it turns a 2-game multiple into a single at the same
+    // price of admission — a different bet, sent silently. Only an explicit
+    // opt-in (cfg.auxFallbackSingle) may downgrade.
+    let problem = "";
+    if (auxReadError) problem = "aux setting unreadable (" + auxReadError.message + ")";
     let selection = pick;
-    if (auxDesc) {
+    if (!problem && auxDesc) {
       const aux = await SB.apiAuxSelection(auxDesc).catch(() => null);
-      if (!aux || (pick && aux.eventId === pick.eventId)) {
-        if (pick) {
-          log("API: aux market unavailable or belongs to the active game — using active game only", "warn");
-          toast("Aux unavailable — active game only", "warning");
-        }
-      } else if (pick) selection = [pick, aux];
+      if (!aux) problem = "aux pick \"" + auxDesc.marketTitle + " · " + String(auxDesc.label || "").trim() + "\" not offered right now";
+      else if (pick && aux.eventId === pick.eventId) problem = "aux pick was taken from the active game — a multiple needs two games";
+      else if (pick) selection = [pick, aux];
+    }
+    if (problem) {
+      if (S.cfg.auxFallbackSingle && pick) {
+        log("API: " + problem + " — using active game only (aux fallback enabled)", "warn");
+        toast("Aux unavailable — active game only", "warning");
+      } else {
+        log("API: " + problem + " — order NOT sent", "warn");
+        toast("Aux unavailable — order not sent", "warning");
+        timing.prepareMs = Math.round(orderNow() - start);
+        return { pick: null, session, auxProblem: problem };
+      }
     }
     timing.prepareMs = Math.round(orderNow() - start);
     return { pick: selection, session };
@@ -436,8 +572,12 @@
     const timing = { selectionMs: 0, sessionMs: 0, prepareMs: 0, submitMs: 0 };
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
-        const { pick, session: sessRes } = await SB.prepareApiOrder(team, timing);
+        const { pick, session: sessRes, auxProblem } = await SB.prepareApiOrder(team, timing);
         if (!pick) {
+          if (auxProblem) {
+            flashAlert("Aux unavailable — order NOT sent", "amber", { log: false });
+            return false;
+          }
           log("API: no resolvable selection for " + team.toUpperCase() + " - see log");
           toast("Order not sent — active market unavailable", "warning");
           return false;
@@ -555,7 +695,7 @@
       const refreshed = await Promise.all(pick.map(refreshApiPick));
       return refreshed.every(Boolean) && refreshed[0].eventId !== refreshed[1].eventId ? refreshed : null;
     }
-    const ev = await apiEvent(pick.eventId);
+    const ev = await apiEvent(pick.eventId, Number(pick.product) === 3);
     if (!ev || !ev.markets) return null;
     const wantSpec = String(pick.specifier || "").toLowerCase().trim();
     const m = (ev.markets || []).find((x) => String(x.id) === String(pick.marketId) && String(x.specifier || "").toLowerCase().trim() === wantSpec);

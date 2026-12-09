@@ -48,11 +48,14 @@ function baseContext() {
   assert.equal(combo.fetchBodies[0].ticket.bets.length, 1);
   assert.equal(combo.fetchBodies[0].ticket.bets[0].stake.value, 120000);
   assert.deepEqual(Array.from(combo.fetchBodies[0].ticket.bets[0].selectedSystems), [2]);
+  assert.equal(combo.fetchBodies[0].orderType, 2);
+  assert(!Object.hasOwn(combo.fetchBodies[0].ticket.bets[0], 'selectionRefs'));
 
   const fallback = baseContext();
   fallback.apiAuxSelection = async () => null;
   assert.equal(await fallback.apiOrder('home'), true);
   assert.equal(fallback.fetchBodies[0].ticket.selections.length, 1);
+  assert.equal(fallback.fetchBodies[0].orderType, 1);
   assert(fallback.messages.some(x => x.message.includes('Aux unavailable') && x.kind === 'warning'));
 
   const lookup = { apiEvent: async () => ({ sport: { id: 'sr:sport:1' }, markets: [

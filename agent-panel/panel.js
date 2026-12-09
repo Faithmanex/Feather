@@ -1236,6 +1236,7 @@ function init() {
 
   $('btnNew').addEventListener('click', () => newTask().catch(() => {}));
   $('btnSettings').addEventListener('click', () => $('settings').classList.toggle('hidden'));
+  $('btnCollapse').addEventListener('click', () => call('toggle_agent').catch(() => {}));
   $('btnSave').addEventListener('click', saveSettings);
   $('btnTest').addEventListener('click', testConnection);
   $('btnOpen').addEventListener('click', () => openUrl().catch((err) => ($('statusLine').textContent = err.message)));
@@ -1363,3 +1364,44 @@ function submit() {
 }
 
 init();
+
+// ---------- dock resize handle ----------
+// Posts the same command vocabulary the docked UI uses; the host clamps the
+// width, re-lays-out live, and only persists on pointerup / keyboard / reset.
+(function wireDockGrab() {
+  const el = document.getElementById('grabDock');
+  if (!el) return;
+  const send = (msg) => { try { window.chrome.webview.postMessage(msg); } catch (e) {} };
+  const here = () => document.documentElement.clientWidth;
+  const DEFAULT_W = 380;
+  let dragging = false, startX = 0, startW = 0, lastAt = 0;
+  const widthAt = (x) => Math.round(startW - (x - startX)); // drag left = wider
+  el.addEventListener('pointerdown', (ev) => {
+    dragging = true; startX = ev.clientX; startW = here();
+    el.classList.add('active');
+    try { el.setPointerCapture(ev.pointerId); } catch (e) {}
+    ev.preventDefault();
+  });
+  el.addEventListener('pointermove', (ev) => {
+    if (!dragging) return;
+    const now = performance.now();
+    if (now - lastAt < 24) return;
+    lastAt = now;
+    send({ cmd: 'set_agent_width', width: widthAt(ev.clientX) });
+  });
+  const finish = (ev) => {
+    if (!dragging) return;
+    dragging = false;
+    el.classList.remove('active');
+    try { el.releasePointerCapture(ev.pointerId); } catch (e) {}
+    send({ cmd: 'set_agent_width', width: widthAt(ev.clientX), commit: true });
+  };
+  el.addEventListener('pointerup', finish);
+  el.addEventListener('pointercancel', finish);
+  el.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+    ev.preventDefault();
+    send({ cmd: 'set_agent_width', width: here() + (ev.key === 'ArrowLeft' ? 24 : -24), commit: true });
+  });
+  el.addEventListener('dblclick', () => send({ cmd: 'set_agent_width', width: DEFAULT_W, commit: true }));
+})();

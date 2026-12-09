@@ -90,6 +90,7 @@ $linkLibs = @(
     "ole32.lib",
     "shell32.lib",
     "advapi32.lib",
+    "wtsapi32.lib",
     "ws2_32.lib"
 )
 

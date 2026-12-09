@@ -12,7 +12,7 @@
 
   // ---------- Defaults ----------
   SB.DEFAULTS = {
-    targetProfit: 10,     // fixed net-profit cap in NGN
+    targetProfit: 7000,   // fixed net-profit cap in NGN (toolbar default)
     minStake: 10,         // site minimum stake (NGN)
     maxStake: 500,        // safety cap (NGN)
     marketTitle: "1st Goal",
@@ -35,9 +35,10 @@
     maxRebets: 10,
     floorBalance: 10,
     rebetSelector: "",
-    activityEnabled: true,// periodic harmless select+reset so the page never goes stale
+    activityEnabled: false,// periodic harmless select+reset so the page never goes stale
     activityMs: 120000,   // keep-alive interval (ms); 2 minutes
-    apiDirect: true       // submit via /api/ng/orders/order by default (no DOM clicks, no confirm sheet)
+    apiDirect: true,      // submit via /api/ng/orders/order by default (no DOM clicks, no confirm sheet)
+    auxFallbackSingle: false // if the saved aux leg can't be re-quoted, send the active game alone instead of not sending
   };
 
   // ---------- Selectors ----------
@@ -132,11 +133,8 @@
         if (sessionStorage.getItem("sbfb_sync_role_manual") === "1" && valid(saved)) return saved;
         const r = p.get("sync_role") || p.get("role");
         if (valid(r)) return r;
-        if (valid(saved)) return saved;
-        const inst = p.get("inst") || p.get("run") || (typeof sessionStorage !== "undefined" && sessionStorage.getItem("sbfb_instance_id")) || "";
-        if (inst.endsWith("1") || inst.includes("run1") || inst.includes("inst-1")) return "master";
       } catch (_) {}
-      return "follower";
+      return "independent";
     })(),
     syncMultiplier: (() => {
       try {
@@ -262,6 +260,8 @@
     const min = Number(d.minStake);
     if (Number.isFinite(max) && max > 0) { S.cfg.maxStake = max; touched = true; }
     if (Number.isFinite(min) && min > 0) { S.cfg.minStake = min; touched = true; }
+    const profit = Number(d.profitCap);
+    if (Number.isFinite(profit) && profit > 0) { S.cfg.targetProfit = Math.floor(profit); touched = true; }
     if (typeof d.rebetEnabled === "boolean") { S.cfg.rebetEnabled = d.rebetEnabled; touched = true; }
     const rebets = Number(d.maxRebets);
     if (Number.isFinite(rebets) && rebets > 0) { S.cfg.maxRebets = Math.floor(rebets); touched = true; }
@@ -275,9 +275,10 @@
     try {
       const max = parseFloat(localStorage.getItem("sportly_max_stake") || "");
       const min = parseFloat(localStorage.getItem("sportly_min_stake") || "");
+      const profit = parseFloat(localStorage.getItem("sportly_profit_cap") || "");
       const rebet = localStorage.getItem("sportly_rebet");
-      if (max > 0 || min > 0 || rebet === "0" || rebet === "1") {
-        SB.applyToolbarCfg({ maxStake: max, minStake: min,
+      if (max > 0 || min > 0 || profit > 0 || rebet === "0" || rebet === "1") {
+        SB.applyToolbarCfg({ maxStake: max, minStake: min, profitCap: profit,
           rebetEnabled: rebet === "1" ? true : rebet === "0" ? false : undefined });
       }
     } catch (e) {}

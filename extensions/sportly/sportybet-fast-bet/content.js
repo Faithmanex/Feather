@@ -698,7 +698,7 @@
       setSyncRole: (r) => {
         if (r !== "master" && r !== "follower" && r !== "independent") return S.syncRole;
         S.syncRole = r;
-        try { sessionStorage.setItem("sbfb_sync_role", r); } catch (_) {}
+        try { sessionStorage.setItem("sbfb_sync_role", r); sessionStorage.setItem("sbfb_sync_role_manual", "1"); } catch (_) {}
         if (S.syncClient) S.syncClient.setRole(r);
         updateSyncHud();
         return S.syncRole;

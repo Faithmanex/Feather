@@ -12,13 +12,15 @@ for (const [packageName, fileName, savedKey, manualKey] of [
   const end = source.indexOf('syncMultiplier:', start);
   assert(start >= 0 && end > start, `${packageName}: role initializer missing`);
   const expression = source.slice(start + 'syncRole: '.length, end).trim().replace(/,$/, '');
-  const role = (values) => vm.runInNewContext(expression, {
-    window: { location: { search: '?sync_role=follower&inst=run2' } },
+  const role = (values, search = '?sync_role=follower&inst=run2') => vm.runInNewContext(expression, {
+    window: { location: { search } },
     URLSearchParams,
     sessionStorage: { getItem: key => values[key] || null }
   });
   assert.equal(role({ [savedKey]: 'master', [manualKey]: '1' }), 'master', `${packageName}: manual master persists over URL`);
   assert.equal(role({ [savedKey]: 'master' }), 'follower', `${packageName}: launcher role is used before manual override`);
+  assert.equal(role({ [savedKey]: 'master' }, '?inst=run1'), 'independent', `${packageName}: stale role and instance name do not turn sync on`);
+  assert.equal(role({}, '?inst=run1'), 'independent', `${packageName}: new panels start independent`);
 }
 
-console.log('PASS: manual Multi-Sync role survives page reload and URL role');
+console.log('PASS: new panels start independent and manual Multi-Sync roles persist');
