@@ -1770,9 +1770,7 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         return v;
     };
 
-    if (cmd == "vps_show") {
-        SendToUi("{\"type\":\"vps_show\"}");
-    } else if (cmd == "vps_start") {
+    if (cmd == "vps_start") {
         if (!m_vpsRunning && m_store) {
             m_vpsAuto = getBool("auto", false);
             m_vpsMinutes = m_vpsAuto ? 0 : static_cast<int>(std::clamp<int64_t>(getInt("minutes", 60), 5, 60));

@@ -138,6 +138,10 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
   .fold>summary::-webkit-details-marker{display:none}
   .fold>summary::after{content:"\25B8";margin-left:auto;color:var(--muted)}
   .fold[open]>summary::after{content:"\25BE"}
+  .vpsActions{display:flex;flex-wrap:wrap;gap:5px}
+  .vpsActions button{padding:4px 7px;font-size:11px}
+  #vpsStatus{font-size:11px;color:var(--muted)}
+  #vpsTimeline .log{max-height:120px}
   .acctForm{display:grid;grid-template-columns:1fr 1fr;gap:6px}
   .acctForm .full{grid-column:1/-1}
   .acctForm input,.acctForm select{width:100%}
@@ -245,7 +249,6 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
     <input id="url" type="url" spellcheck="false" placeholder="https://www.sportybet.com/ng/m/" autocomplete="off">
     <button id="applyUrl" class="green" title="Navigate focused tab to this URL (Enter)">Go</button>
     <button id="applyAllUrl" title="Open this URL in all tabs">Apply all</button>
-    <button id="vpsTest" title="Open VPS connection test">Test VPS connection</button>
     <button id="reloadAll" title="Reload every panel" aria-label="Reload all (toolbar)">Reload all</button>
     <label class="switch" title="Mirror scrolling across panels">
       <input type="checkbox" id="syncScroll"> Sync scroll
@@ -293,17 +296,6 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
     <button role="tab" data-tab="accounts" aria-selected="false" title="Open saved accounts">Accounts</button>
   </div>
   <div class="scroll" id="mainContent" role="tabpanel">
-    <section class="card" id="vpsCard">
-      <h3>VPS connection test</h3>
-      <div class="body">
-        <p>Feather records automatically when Remote Desktop disconnects. Reconnect to see timestamped results. Keep the VPS running. You can also start a timed test here.</p>
-        <button id="vpsQuick">Start 5-minute test</button>
-        <button id="vpsFull">Start 60-minute test</button>
-        <button id="vpsStop">Stop</button>
-        <button id="vpsExport">Export results</button>
-        <div id="vpsResults" aria-live="polite"></div>
-      </div>
-    </section>
     <section class="card" id="panelCard">
       <h3>Panels <span class="count" id="panelsBadge">0</span>
         <button id="closeAll" class="hbtn" title="Close every open panel" aria-label="Close every open panel">Close all</button></h3>
@@ -343,6 +335,22 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
     <details class="card fold">
       <summary>Activity log</summary>
       <div class="body"><div class="log" id="log" aria-live="polite"></div></div>
+    </details>
+    <details class="card fold" id="vpsCard">
+      <summary>VPS connection test</summary>
+      <div class="body">
+        <div id="vpsStatus" aria-live="polite">Disconnect Remote Desktop to record automatically.</div>
+        <div class="vpsActions">
+          <button id="vpsQuick">Test 5 min</button>
+          <button id="vpsFull">Test 60 min</button>
+          <button id="vpsStop">Stop</button>
+          <button id="vpsExport">Export</button>
+        </div>
+        <details class="fold" id="vpsTimeline">
+          <summary>Recent checks</summary>
+          <div class="body"><div class="log" id="vpsResults"></div></div>
+        </details>
+      </div>
     </details>
   </div>
   <div class="grab right" id="grabSide" role="separator" aria-orientation="vertical"
@@ -626,7 +634,6 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
     $("applyUrl").onclick = () => post({cmd:"navigate_panel", panelId:state.focusId||0, url:$("url").value.trim()});
     $("applyAllUrl").onclick = () => post({cmd:"apply_url_all", url:$("url").value.trim()});
     $("url").addEventListener("keydown", e => { if (e.key === "Enter") $("applyUrl").click(); });
-    $("vpsTest").onclick = () => post({cmd:"vps_show"});
     $("reloadAll").onclick = () => post({cmd:"reload_all"});
     $("syncScroll").onchange = e => post({cmd:"set_setting", key:"syncScroll", value:e.target.checked});
     $("styleDirect").onclick = () => post({cmd:"set_setting", key:"directBet", value:true});
@@ -744,21 +751,18 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
         const verdict = !run ? "No test run yet" : passed ? "Passed while disconnected" :
           run.status === "running" ? "Running" : Number(stats.disconnected_checks) === 0 ?
           "No disconnect detected" : Number(stats.failures) > 0 || Number(stats.max_gap_ms) > 20000 ? "Issues detected" : "Incomplete";
-        $("vpsResults").innerHTML = run ?
-          `<p><b>${esc(verdict)}</b> · Run ${esc(run.id)}: ${esc(run.status)}. Started ${esc(run.started_utc)} UTC. Checks: ${esc(stats.total || 0)}, failures: ${esc(stats.failures || 0)}, longest gap: ${esc(stats.max_gap_ms || 0)} ms.</p>` +
-          checks.map(c => `<div>${esc(c.utc)} UTC · ${c.disconnected ? "Disconnected" : "Connected"} · ${c.ok ? "PASS" : "FAIL"} · ${esc(c.detail)}</div>`).join("") :
-          "No test run yet.";
+        $("vpsStatus").textContent = run ?
+          `${verdict} | ${stats.total || 0} checks | ${stats.failures || 0} failed` :
+          "Disconnect Remote Desktop to record automatically.";
+        $("vpsResults").innerHTML = checks.map(c =>
+          `<div>${esc(c.utc)} UTC | ${c.disconnected ? "Disconnected" : "Connected"} | ${c.ok ? "PASS" : "FAIL"} | ${esc(c.detail)}</div>`
+        ).join("") || "No checks yet.";
       }
       state.agentVisible = !!m.agentVisible;
       if (m.focusId) state.focusId = m.focusId;
       else if (!state.focusId && state.panels.length) state.focusId = state.panels[0].panelId;
       if (VIEW === "side" && !state.focusId && state.panels.length) state.focusId = state.panels[0].panelId;
       render();
-    } else if (m.type === "vps_show") {
-      if (VIEW === "side") {
-        applyTab("panels");
-        $("vpsCard").scrollIntoView({block:"start"});
-      }
     } else if (m.type === "edit_account") {
       $("acctLabel").value = m.label || "";
       $("acctPhone").value = m.phone || "";
