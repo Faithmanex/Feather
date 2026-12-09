@@ -1,5 +1,8 @@
 # Build output
 /build/
+/dist/
+/work/
+/Feather-1.0-win-x64.zip
 
 # Machine-local caches and WebView2 profile data (each is hundreds of MB)
 /.xwin-cache/

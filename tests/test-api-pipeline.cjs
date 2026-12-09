@@ -178,6 +178,10 @@ function harness(fetch) {
   aux.SB.apiAuxSelection=async()=>null;
   sentPick=null;
   aux.SB.rebetStake=()=>12;
+  assert.equal(await aux.SB.apiOrder('home',{rebet:true}),false,'unavailable aux blocks a changed bet by default');
+  assert.equal(sentPick,null,'blocked order is not transmitted');
+  assert(auxToasts.some(t=>t.message.includes('Aux unavailable') && t.message.includes('not sent') && t.kind==='warning'));
+  aux.S.cfg.auxFallbackSingle=true;
   assert.equal(await aux.SB.apiOrder('home',{rebet:true}),true,'unavailable aux sends the active game alone');
   assert.equal(sentPick.eventId,mainPick.eventId,'fallback order contains only the active game');
   assert(auxToasts.some(t=>t.message.includes('Aux unavailable') && t.kind==='warning'));
@@ -186,7 +190,7 @@ function harness(fetch) {
   sentPick=null;
   assert.equal(await aux.SB.apiOrder('home',{rebet:true}),true,'aux setting read error also sends the active game');
   assert.equal(sentPick.eventId,mainPick.eventId);
-  assert(auxToasts.some(t=>t.message.includes('Aux setting unavailable') && t.kind==='warning'));
+  assert(auxToasts.some(t=>t.message.includes('Aux unavailable') && t.kind==='warning'));
 
   const sentNotice=harness(async()=>({status:200,text:async()=>JSON.stringify({bizCode:10000,data:{orderId:'mock'}})}));
   const sentToasts=[];sentNotice.SB.toast=(message,kind)=>sentToasts.push({message,kind});
