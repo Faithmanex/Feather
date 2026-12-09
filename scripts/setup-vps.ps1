@@ -35,4 +35,4 @@ if($Mode -eq 'Restore'){
 }
 Write-Host "RDP session policy:"; Read-State | Format-List
 Write-Host "WebView2 runtime:"; Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F1E7E2C5-8A6E-4F30-8B4B-0E8247B30F53}' -ErrorAction SilentlyContinue | Select-Object pv
-Write-Host 'C-Browser must remain open in the signed-in Windows session. Disconnect Remote Desktop; do not sign out.'
+Write-Host 'Feather must remain open in the signed-in Windows session. Disconnect Remote Desktop; do not sign out.'

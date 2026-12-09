@@ -191,7 +191,7 @@ bool RectEmpty(const RECT& r) { return r.right <= r.left || r.bottom <= r.top; }
  * Install the betting extension and navigate, keeping exactly one copy.
  *
  * WebView2 keys an unpacked extension by its folder path, so switching the
- * source folder (Desktop\Sportly -> C-Browser\extensions, or an old dist\
+ * source folder (Desktop\Sportly -> Feather\extensions, or an old dist\
  * \unpacked build) installs a *second* extension with the same manifest name.
  * Both content scripts then run in the same page: each keeps its own log state
  * and they take turns painting the one #sbfb-log node, which is why a cleared
@@ -326,7 +326,7 @@ bool SportlyWorkspace::Create() {
     RegisterClassExW(&wc);
 
     m_hwnd = CreateWindowExW(
-        0, kWorkspaceClass, L"Sportly Multiview",
+        0, kWorkspaceClass, L"Feather",
         WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
         0, 0, 0, 0, m_parent, nullptr, GetModuleHandleW(nullptr), this);
 
@@ -418,7 +418,7 @@ bool SportlyWorkspace::Create() {
     m_store->Execute("UPDATE vps_runs SET status='incomplete' WHERE status='running';", {});
     WTSRegisterSessionNotification(m_hwnd, NOTIFY_FOR_THIS_SESSION);
     LoadAccounts();
-    AddLog(L"Sportly Multiview ready. Add an account, then open its panel.");
+    AddLog(L"Feather ready. Add an account, then open its panel.");
 
     EnsureEnvironment();
     return true;

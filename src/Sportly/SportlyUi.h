@@ -10,7 +10,7 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Sportly Multiview</title>
+<title>Feather</title>
 <style>
   :root{
     --bg:#0a0e13; --panel:#101720; --panel2:#151f2b; --line:#233040;
@@ -235,9 +235,9 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
 <script>window.__SPORTLY_VIEW__="__VIEW__";</script>
 
 <!-- ================= TOP TOOLBAR ================= -->
-<div id="top" role="toolbar" aria-label="Sportly multiview controls">
+<div id="top" role="toolbar" aria-label="Feather controls">
   <div class="row">
-    <div class="brand"><span class="b" aria-hidden="true">S</span> Sportly <span class="pill">Multiview</span></div>
+    <div class="brand"><span class="b" aria-hidden="true">F</span> Feather <span class="pill">Multiview</span></div>
     <div class="divider" aria-hidden="true"></div>
     <button id="toggleAgentTop" title="Show or hide the agent panel" aria-label="Toggle agent panel" aria-pressed="false">Agent &#9656;</button>
     <div class="divider" aria-hidden="true"></div>
@@ -283,9 +283,9 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
 </div>
 
 <!-- ================= SIDEBAR ================= -->
-<aside id="side" aria-label="Sportly control deck">
+<aside id="side" aria-label="Feather control deck">
   <div class="sideHead">
-    <div class="brand"><span class="b" aria-hidden="true">S</span> Sportly</div>
+    <div class="brand"><span class="b" aria-hidden="true">F</span> Feather</div>
     <span class="pill">Multiview</span>
   </div>
   <div class="tabs" role="tablist" aria-label="Sections">
@@ -296,7 +296,7 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
     <section class="card" id="vpsCard">
       <h3>VPS connection test</h3>
       <div class="body">
-        <p>C-Browser records automatically when Remote Desktop disconnects. Reconnect to see timestamped results. Keep the VPS running. You can also start a timed test here.</p>
+        <p>Feather records automatically when Remote Desktop disconnects. Reconnect to see timestamped results. Keep the VPS running. You can also start a timed test here.</p>
         <button id="vpsQuick">Start 5-minute test</button>
         <button id="vpsFull">Start 60-minute test</button>
         <button id="vpsStop">Stop</button>

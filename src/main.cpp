@@ -159,7 +159,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR /*l
     }
 
     HWND hwnd = CreateWindowExW(
-        0, kClassName, L"Sportly Multiview",
+        0, kClassName, L"Feather",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, 1400, 900,
         nullptr, nullptr, hInstance, nullptr);
