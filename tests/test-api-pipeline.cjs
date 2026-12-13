@@ -26,7 +26,11 @@ function harness(fetch) {
   assert.strictEqual(a,b,'concurrent preparation shares one promise');
   assert.equal(requests,1);
   response.resolve({json:async()=>({bizCode:10000,data:{transId:'one'}})});
-  await Promise.all([a,b,warm]);await h.SB.apiSession();assert.equal(requests,1,'warm cache reused');
+  await Promise.all([a,b,warm]);
+  const cachedTiming={};
+  await h.SB.apiSession(cachedTiming);
+  assert.equal(cachedTiming.sessionSource,'cached');
+  assert.equal(requests,1,'warm cache reused');
 
   const rotate=deferred();const r=harness(()=>rotate.promise);
   const stale=r.SB.apiSession();
@@ -163,14 +167,25 @@ function harness(fetch) {
   assert.equal(single.orderType,1);
   assert.deepEqual(Array.from(single.ticket.bets[0].selectionRefs,x=>x.selectionIndex),[0]);
   assert.throws(()=>aux.SB.orderTicket('home',[mainPick,mainPick],12),/distinct games/);
-  aux.SB.apiSelection=async()=>mainPick;
+  const mainGate=deferred(), sessionGate=deferred(), auxGate=deferred();
+  let auxStarted=false;
+  aux.SB.apiSelection=()=>mainGate.promise;
   aux.SB.savedAuxPick=async()=>({eventId:otherPick.eventId,marketTitle:'Match Result',label:'Away'});
-  aux.SB.apiAuxSelection=async()=>otherPick;
-  aux.SB.apiSession=async()=>({key:new Uint8Array(16),transId:'ready'});
+  aux.SB.apiAuxSelection=()=>{auxStarted=true;return auxGate.promise;};
+  aux.SB.apiSession=()=>sessionGate.promise;
   const auxToasts=[];aux.SB.toast=(message,kind)=>auxToasts.push({message,kind});
   let sentPick=null,sentStake=null;
   aux.SB.apiTransmitOrder=async(_team,pick,stake)=>{sentPick=pick;sentStake=stake;return {ok:true,data:{orderId:'two-game'}};};
-  assert.equal(await aux.SB.apiOrder('home'),true);
+  const combinedOrder=aux.SB.apiOrder('home');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert(auxStarted,'Aux quote starts while main and session are pending');
+  assert.equal(sentPick,null);
+  mainGate.resolve(mainPick);
+  sessionGate.resolve({key:new Uint8Array(16),transId:'ready'});
+  auxGate.resolve(otherPick);
+  assert.equal(await combinedOrder,true);
+  assert(aux.logs.some(line=>line.startsWith('Order timing:') && line.includes('round trip')));
+
   assert.equal(sentPick.length,2,'one order transmits both selections');
   assert.equal(sentStake,12,'aux odds do not change the active game stake');
   assert(auxToasts.some(t=>t.message.includes('Sending 2-game') && t.kind==='info'));

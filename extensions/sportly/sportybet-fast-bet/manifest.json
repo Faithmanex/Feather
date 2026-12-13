@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SB Fast Bet - SportyBet",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "Profit-capped fast staged betting HUD for SportyBet mobile with zap-protocol-v1 bet365 and Betano goal bridges (T+0ms) and auto-rebet.",
   "permissions": [
     "storage",
