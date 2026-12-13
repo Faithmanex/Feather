@@ -317,12 +317,7 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
             <option value="football">Football.com</option>
             <option value="betano">Betano</option>
           </select>
-          <select id="acctUrl" class="full" aria-label="Profile start URL">
-            <option value="https://www.betano.ng/">betano.ng</option>
-            <option value="https://www.football.com/m/ng">football.com/m/ng</option>
-            <option value="https://www.football.com/ng/m">football.com/ng/m</option>
-            <option value="https://www.sportybet.com/m">sportybet.com/m</option>
-          </select>
+          <input id="acctUrl" type="hidden" value="https://www.sportybet.com/m">
           <div class="actions">
             <button id="acctCancel" class="ghost" title="Clear the account form">Clear</button>
             <button id="acctSave" class="green" title="Save this account">Save account</button>
@@ -659,12 +654,12 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
     if (VIEW !== "side") return;
     $("closeAll").onclick = () => post({cmd:"close_all"});
     $("acctSave").onclick = () => {
-      const label = $("acctLabel").value.trim();
-      const phone = $("acctPhone").value.trim();
-      const password = $("acctPass").value;
+      const label = $("acctLabel").value.trim() || ($("acctSite").value === "betano" ? "Betano" : "");
+      const phone = $("acctSite").value === "betano" ? "" : $("acctPhone").value.trim();
+      const password = $("acctSite").value === "betano" ? "" : $("acctPass").value;
       const site = $("acctSite").value;
       const url = $("acctUrl").value;
-      if (!phone || !password) {
+      if (site !== "betano" && (!phone || !password)) {
         const toast = document.createElement("div");
         toast.textContent = "Phone and password are required.";
         toast.style.cssText = "position:fixed;left:50%;bottom:18px;transform:translateX(-50%);" +
@@ -678,20 +673,30 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       clearForm();
     };
     $("acctCancel").onclick = clearForm;
-    $("acctUrl").addEventListener("change", e => {
-      const host = new URL(e.target.value).hostname;
-      $("acctSite").value = host.includes("football.com") ? "football" :
-        (host.includes("betano.ng") ? "betano" : "sportybet");
+    $("acctSite").addEventListener("change", () => {
+      $("acctUrl").value = {
+        sportybet: "https://www.sportybet.com/m",
+        football: "https://www.football.com/m/ng",
+        betano: "https://www.betano.ng/"
+      }[$("acctSite").value];
+      updateAccountFields();
     });
     $("acctPhone").addEventListener("input", ()=>{
       if ($("acctLabel").value.trim()) return;
       $("acctPhone").dataset.auto = "1";
     });
   };
+  function updateAccountFields() {
+    const betano = $("acctSite").value === "betano";
+    $("acctPhone").style.display = betano ? "none" : "";
+    $("acctPass").style.display = betano ? "none" : "";
+    $("acctLabel").placeholder = betano ? "Betano" : "Label (e.g. Main account)";
+  }
   const clearForm = () => {
     $("acctLabel").value = ""; $("acctPhone").value = ""; $("acctPass").value = "";
     $("acctSite").value = "sportybet"; $("acctUrl").value = "https://www.sportybet.com/m";
     $("accountForm").dataset.editId = "0";
+    updateAccountFields();
   };
   sideHandlers();
 
@@ -770,6 +775,7 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       $("acctSite").value = m.site || "sportybet";
       $("acctUrl").value = m.url || "https://www.sportybet.com/m";
       $("accountForm").dataset.editId = String(m.id || 0);
+      updateAccountFields();
       if (VIEW === "side") {
         showAccountsTab();
         $("acctLabel").focus();
