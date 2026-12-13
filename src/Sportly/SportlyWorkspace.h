@@ -140,6 +140,8 @@ private:
     void RestorePanelSession();
     void SaveAccount(const SportlyAccount& account, std::function<void(bool, int64_t)> onDone = nullptr);
     void DeleteAccount(int64_t id);
+    void DeleteAccountProfiles(int64_t id, std::vector<std::wstring> profiles);
+    std::vector<int64_t> m_deletingAccounts;
     bool FindAccount(int64_t id, SportlyAccount& out) const;
 
     void CreatePanel(const SportlyAccount& account, const std::wstring& url, std::function<void(bool)> onDone = nullptr);

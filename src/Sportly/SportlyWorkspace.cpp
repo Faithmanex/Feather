@@ -1233,16 +1233,84 @@ void SportlyWorkspace::SaveAccount(const SportlyAccount& account, std::function<
 }
 
 void SportlyWorkspace::DeleteAccount(int64_t id) {
-    if (!m_store) return;
+    SportlyAccount account;
+    if (!m_store || !FindAccount(id, account) ||
+        std::find(m_deletingAccounts.begin(), m_deletingAccounts.end(), id) != m_deletingAccounts.end()) return;
+    if (!m_envReady) { AddLog(L"Account deletion needs the browser to finish starting. Try again."); return; }
+    m_deletingAccounts.push_back(id);
     std::vector<int64_t> panelIds;
     for (const auto& panel : m_panels) {
         if (panel && panel->accountId == id) panelIds.push_back(panel->panelId);
     }
-    for (int64_t panelId : panelIds) ClosePanel(panelId);
-    m_store->Execute("DELETE FROM sportly_accounts WHERE id=?;", {std::to_string(id)});
-    LoadAccounts();
-    SendUiState();
-    SendToUi("{\"type\":\"toast\",\"message\":\"Account deleted\"}");
+    for (int64_t panelId : panelIds) {
+        m_pendingLogin.erase(std::remove(m_pendingLogin.begin(), m_pendingLogin.end(), panelId), m_pendingLogin.end());
+        ClosePanel(panelId);
+    }
+    m_pendingOpenAccounts.erase(std::remove(m_pendingOpenAccounts.begin(), m_pendingOpenAccounts.end(), id), m_pendingOpenAccounts.end());
+    const std::wstring prefix = L"WV2Profile_acct_" + std::to_wstring(id);
+    std::vector<std::wstring> profiles;
+    std::error_code ec;
+    const auto root = std::filesystem::path(m_dataRoot) / L"profiles" / L"EBWebView";
+    for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+        const std::wstring name = entry.path().filename().wstring();
+        if (name == prefix || name.rfind(prefix + L"_", 0) == 0)
+            profiles.push_back(name.substr(11)); // Strip WV2Profile_, keep native profile name.
+    }
+    if (ec) {
+        m_deletingAccounts.erase(std::remove(m_deletingAccounts.begin(), m_deletingAccounts.end(), id), m_deletingAccounts.end());
+        AddLog(L"Could not inspect account browser data. Account retained; try deletion again.");
+        return;
+    }
+    DeleteAccountProfiles(id, std::move(profiles));
+}
+
+void SportlyWorkspace::DeleteAccountProfiles(int64_t id, std::vector<std::wstring> profiles) {
+    auto fail = [this, id]() {
+        m_deletingAccounts.erase(std::remove(m_deletingAccounts.begin(), m_deletingAccounts.end(), id), m_deletingAccounts.end());
+        AddLog(L"Could not delete all account browser data. Account retained; try deletion again.");
+    };
+    if (profiles.empty()) {
+        const auto result = m_store->Execute("DELETE FROM sportly_accounts WHERE id=?;", {std::to_string(id)});
+        if (!result.success) { fail(); return; }
+        m_deletingAccounts.erase(std::remove(m_deletingAccounts.begin(), m_deletingAccounts.end(), id), m_deletingAccounts.end());
+        LoadAccounts(); SavePanelSession(); SendUiState();
+        SendToUi("{\"type\":\"toast\",\"message\":\"Account and browser data deleted\"}");
+        return;
+    }
+    wil::com_ptr<ICoreWebView2Environment10> env;
+    wil::com_ptr<ICoreWebView2ControllerOptions> options;
+    if (FAILED(m_environment->QueryInterface(IID_PPV_ARGS(&env))) ||
+        FAILED(env->CreateCoreWebView2ControllerOptions(&options))) { fail(); return; }
+    options->put_ProfileName(profiles.back().c_str());
+    profiles.pop_back();
+    HRESULT hr = env->CreateCoreWebView2ControllerWithOptions(m_hwnd, options.get(),
+        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [this, id, profiles, fail](HRESULT status, ICoreWebView2Controller* raw) -> HRESULT {
+                if (FAILED(status) || !raw) { fail(); return S_OK; }
+                wil::com_ptr<ICoreWebView2Controller> controller = raw;
+                controller->put_IsVisible(FALSE);
+                wil::com_ptr<ICoreWebView2> view;
+                wil::com_ptr<ICoreWebView2_13> view13;
+                wil::com_ptr<ICoreWebView2Profile> profile;
+                wil::com_ptr<ICoreWebView2Profile8> profile8;
+                controller->get_CoreWebView2(&view);
+                if (!view || FAILED(view->QueryInterface(IID_PPV_ARGS(&view13))) ||
+                    FAILED(view13->get_Profile(&profile)) || FAILED(profile->QueryInterface(IID_PPV_ARGS(&profile8)))) {
+                    controller->Close(); fail(); return S_OK;
+                }
+                HRESULT clear = profile8->ClearBrowsingDataAll(
+                    Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+                        [this, id, profiles, controller, profile8, fail](HRESULT cleared) -> HRESULT {
+                            const HRESULT deleted = SUCCEEDED(cleared) ? profile8->Delete() : cleared;
+                            controller->Close();
+                            if (FAILED(deleted)) fail();
+                            else DeleteAccountProfiles(id, profiles);
+                            return S_OK;
+                        }).Get());
+                if (FAILED(clear)) { controller->Close(); fail(); }
+                return S_OK;
+            }).Get());
+    if (FAILED(hr)) fail();
 }
 
 bool SportlyWorkspace::FindAccount(int64_t id, SportlyAccount& out) const {
@@ -1300,6 +1368,7 @@ void SportlyWorkspace::OpenAccount(int64_t accountId) {
 }
 
 void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wstring& url, std::function<void(bool)> onDone) {
+    if (std::find(m_deletingAccounts.begin(), m_deletingAccounts.end(), account.id) != m_deletingAccounts.end()) return;
     if (!m_envReady) {
         m_pendingOpenAccounts.push_back(account.id);
         EnsureEnvironment();
@@ -1346,6 +1415,9 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
                     return result;
                 }
 
+                if (std::find(m_deletingAccounts.begin(), m_deletingAccounts.end(), accountId) != m_deletingAccounts.end()) {
+                    controller->Close(); if (onDone) onDone(false); return S_OK;
+                }
                 wil::com_ptr<ICoreWebView2> webView;
                 controller->get_CoreWebView2(&webView);
 
