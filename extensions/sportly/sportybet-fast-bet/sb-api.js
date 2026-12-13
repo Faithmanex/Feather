@@ -451,13 +451,11 @@
     });
   }
 
-  SB.apiTransmitOrder = async function apiTransmitOrder(team, pick, stake, sess, timing) {
+  SB.apiTransmitOrder = async function apiTransmitOrder(team, pick, stake, sess) {
     if (!sess || !sess.key || !sess.transId) {
       return { ok: false, reason: "session key/transId unavailable" };
     }
-    const encodeAt = orderNow();
     const body = await SB.apiEncrypt(sess.key, JSON.stringify(SB.orderTicket(team, pick, stake)));
-    if (timing) timing.encodeMs = Math.round(orderNow() - encodeAt);
     // A transaction session is consumed once, including ambiguous network failures.
     if (S._apiSess === sess) S._apiSess = null;
     const requestStarted = orderNow();
@@ -467,18 +465,12 @@
       body
     });
     toast(`${Array.isArray(pick) ? "2-game" : "1-game"} order sent — awaiting result`, "info");
-    let res, text;
-    try {
-      res = await request;
-      text = await res.text();
-    } finally {
-      if (timing) timing.networkMs = Math.round(orderNow() - requestStarted);
-    }
-    SB.warmApiSession();
-    const decodeAt = orderNow();
+    const res = await request;
+    setTimeout(() => SB.warmApiSession(), 50);
+
+    const text = await res.text();
     let out = null;
     try { out = JSON.parse(await SB.apiDecrypt(sess.key, text)); } catch (_) { try { out = JSON.parse(text); } catch (_) {} }
-    if (timing) timing.decodeMs = Math.round(orderNow() - decodeAt);
     const responseMs = Math.round(orderNow() - requestStarted);
     if (out && out.bizCode === 10000) return { ok: true, data: out.data || {}, status: res.status, bizCode: out.bizCode, responseMs };
     return {
@@ -518,21 +510,13 @@
   };
   SB.prepareApiOrder = async function prepareApiOrder(team, timing) {
     const start = orderNow();
-    async function measure(field, run) {
-      const began = orderNow();
-      try { return await run(); }
-      finally { timing[field] = Math.round(orderNow() - began); }
-    }
-    const [pick, auxResult, session] = await Promise.all([
-      measure("selectionMs", () => SB.apiSelection(team)),
-      measure("auxMs", async () => {
-        const desc = await SB.savedAuxPick();
-        const aux = desc ? await SB.apiAuxSelection(desc).catch(() => null) : null;
-        return { desc, aux };
-      }).catch(error => ({ error })),
-      measure("sessionMs", () => SB.apiSession(timing)).then(sess => ({ sess }), err => ({ err }))
-    ]).finally(() => { timing.prepareMs = Math.round(orderNow() - start); });
-    const { desc: auxDesc, aux, error: auxReadError } = auxResult;
+    let auxReadError = null;
+    const [pick, auxDesc, session] = await Promise.all([
+      SB.apiSelection(team).finally(() => { timing.selectionMs = Math.round(orderNow() - start); }),
+      SB.savedAuxPick().catch(e => { auxReadError = e; return null; }),
+      SB.apiSession().then(sess => ({ sess }), err => ({ err }))
+        .finally(() => { timing.sessionMs = Math.round(orderNow() - start); })
+    ]);
     // A saved aux leg is part of the bet the user asked for. If it cannot be
     // re-quoted, dropping it turns a 2-game multiple into a single at the same
     // price of admission — a different bet, sent silently. Only an explicit
@@ -541,6 +525,7 @@
     if (auxReadError) problem = "aux setting unreadable (" + auxReadError.message + ")";
     let selection = pick;
     if (!problem && auxDesc) {
+      const aux = await SB.apiAuxSelection(auxDesc).catch(() => null);
       if (!aux) problem = "aux pick \"" + auxDesc.marketTitle + " · " + String(auxDesc.label || "").trim() + "\" not offered right now";
       else if (pick && aux.eventId === pick.eventId) problem = "aux pick was taken from the active game — a multiple needs two games";
       else if (pick) selection = [pick, aux];
@@ -552,9 +537,11 @@
       } else {
         log("API: " + problem + " — order NOT sent", "warn");
         toast("Aux unavailable — order not sent", "warning");
+        timing.prepareMs = Math.round(orderNow() - start);
         return { pick: null, session, auxProblem: problem };
       }
     }
+    timing.prepareMs = Math.round(orderNow() - start);
     return { pick: selection, session };
   };
 
@@ -582,11 +569,9 @@
     S._apiBusy = true; S._apiLastAt = now;
     const started = orderNow();
     let placedForRebet = false;
-    const attempts = [];
+    const timing = { selectionMs: 0, sessionMs: 0, prepareMs: 0, submitMs: 0 };
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
-        const timing = {};
-        attempts.push(timing);
         const { pick, session: sessRes, auxProblem } = await SB.prepareApiOrder(team, timing);
         if (!pick) {
           if (auxProblem) {
@@ -621,8 +606,8 @@
         toast(`Sending ${Array.isArray(pick) ? "2-game" : "1-game"} ${team.toUpperCase()} order · NGN${Number(stake).toFixed(2)}`, "info");
         const submitAt = orderNow();
         let r;
-        try { r = await SB.apiTransmitOrder(team, pick, stake, sess, timing); }
-        finally { timing.submitMs = Math.round(orderNow() - submitAt); }
+        try { r = await SB.apiTransmitOrder(team, pick, stake, sess); }
+        finally { timing.submitMs += Math.round(orderNow() - submitAt); }
         SB.observeOrderLatency(r.responseMs);
 
         if (r.ok) {
@@ -669,12 +654,7 @@
       toast("Order failed — see Sportly log", "error");
       return false;
     } finally {
-      const timing = { ...attempts[attempts.length - 1], attempts, totalMs: Math.round(orderNow() - started) };
-      const ms = value => value == null ? "—" : value + "ms";
-      const phases = attempts.map((t, i) =>
-        (attempts.length > 1 ? "#" + (i + 1) + " " : "") +
-        `prep ${ms(t.prepareMs)} [main ${ms(t.selectionMs)}, Aux ${ms(t.auxMs)}, session ${t.sessionSource || ""} ${ms(t.sessionMs)}] · submit ${ms(t.submitMs)} [encode ${ms(t.encodeMs)}, round trip ${ms(t.networkMs)}, decode ${ms(t.decodeMs)}]`);
-      log("Order timing: " + phases.join(" | ") + " · total " + ms(timing.totalMs));
+      timing.totalMs = Math.round(orderNow() - started);
       S.lastApiTiming = timing;
       if (typeof SB.slog === "function") SB.slog("debug", "api.order.timing", timing);
       S._apiBusy = false;

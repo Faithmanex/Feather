@@ -13,8 +13,9 @@
   // SportyBet can retire a pre-minted transId well before the page key changes.
   // Keep the warm-session speed benefit without holding one long enough to go stale.
   const API_SESSION_MS = 90 * 1000;
-  // Renew while idle, ahead of the hard expiry.
-  const API_WARM_MS = 75 * 1000;
+  // A transId older than this is never reused; a background timer re-mints one
+  // every API_SESSION_MS so an order never has to wait for a fresh session.
+  const API_WARM_MS = API_SESSION_MS;
   const API_HDRS = SB.API_HDRS = { clientid: "wap", operid: "2", platform: "wap" };
 
   // The page's own AES key, forwarded by sp-hook.js (MAIN world). Every transId
@@ -81,17 +82,12 @@
   let sessionTaskKey = "";
   SB.warmApiSession = () => SB.apiSession().catch(() => null);
 
-  SB.apiSession = function apiSession(timing) {
+  SB.apiSession = function apiSession() {
     const key = S._apiKeyB64 || "";
     if (S._apiSess && S._apiSess.keyB64 === key && Date.now() - S._apiSess.at < API_SESSION_MS) {
-      if (timing) timing.sessionSource = "cached";
       return Promise.resolve(S._apiSess);
     }
-    if (sessionTask && sessionTaskKey === key) {
-      if (timing) timing.sessionSource = "in progress";
-      return sessionTask;
-    }
-    if (timing) timing.sessionSource = "fresh";
+    if (sessionTask && sessionTaskKey === key) return sessionTask;
     sessionTaskKey = key;
     const task = createApiSession().finally(() => {
       if (sessionTask === task) sessionTask = null;
@@ -100,7 +96,7 @@
     return task;
   };
 
-  // ---------- Keep-warm loop for the one-use transId ----------
+  // ---------- Keep-warm loop: a fresh one-use transId every 90s ----------
   // Without this the cached session is only replaced after an order or when it
   // expires on use, so an idle HUD holds a transId the server has already
   // retired — the order then comes back "unable to read request".
