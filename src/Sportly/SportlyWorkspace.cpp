@@ -1318,7 +1318,15 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
         if (onDone) onDone(false);
         return;
     }
-    std::wstring profileName = L"acct_" + std::to_wstring(account.id);
+    // SQLite may reuse a deleted row ID. Include login identity so a new
+    // account can never inherit that row's cookies or authenticated session.
+    uint64_t identity = 14695981039346656037ULL;
+    const std::string profileIdentity = WideToUtf8(account.site) + "\n" + WideToUtf8(account.phone);
+    for (unsigned char c : profileIdentity) {
+        identity ^= c;
+        identity *= 1099511628211ULL;
+    }
+    std::wstring profileName = L"acct_" + std::to_wstring(account.id) + L"_" + std::to_wstring(identity);
     options->put_ProfileName(profileName.c_str());
     options->put_IsInPrivateModeEnabled(FALSE);
 
