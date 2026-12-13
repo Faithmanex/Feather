@@ -571,6 +571,7 @@ void SportlyWorkspace::EnsureEnvironment() {
                 }
                 m_environment = env;
                 m_envReady = true;
+                CleanupDeletedAccountProfiles();
                 CreateUiControllers();
                 CreateAgentController();
                 RestorePanelSession();
@@ -1264,12 +1265,41 @@ void SportlyWorkspace::DeleteAccount(int64_t id) {
     DeleteAccountProfiles(id, std::move(profiles));
 }
 
+void SportlyWorkspace::CleanupDeletedAccountProfiles() {
+    // Only account-owned profiles with a strictly positive database ID qualify.
+    // Ad-hoc views, UI/Agent profiles and all saved accounts remain untouched.
+    const auto root = std::filesystem::path(m_dataRoot) / L"profiles" / L"EBWebView";
+    std::error_code ec;
+    if (!std::filesystem::exists(root, ec)) return;
+    std::vector<std::wstring> orphaned;
+    const std::wstring prefix = L"WV2Profile_acct_";
+    for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+        const std::wstring name = entry.path().filename().wstring();
+        if (name.rfind(prefix, 0) != 0) continue;
+        const auto suffix = name.substr(prefix.size());
+        const auto separator = suffix.find(L'_');
+        const auto number = suffix.substr(0, separator);
+        if (number.empty() || number.find_first_not_of(L"0123456789") != std::wstring::npos) continue;
+        if (separator != std::wstring::npos &&
+            (separator + 1 == suffix.size() || suffix.substr(separator + 1).find_first_not_of(L"0123456789") != std::wstring::npos)) continue;
+        int64_t id = 0;
+        try { id = std::stoll(number); } catch (...) { continue; }
+        SportlyAccount account;
+        if (id <= 0 || FindAccount(id, account)) continue;
+        if (entry.is_symlink(ec) || !entry.is_directory(ec)) continue;
+        orphaned.push_back(name.substr(11));
+    }
+    if (ec) { AddLog(L"Could not inspect old account profiles; cleanup will retry on next launch."); return; }
+    if (!orphaned.empty()) DeleteAccountProfiles(0, std::move(orphaned));
+}
+
 void SportlyWorkspace::DeleteAccountProfiles(int64_t id, std::vector<std::wstring> profiles) {
     auto fail = [this, id]() {
         m_deletingAccounts.erase(std::remove(m_deletingAccounts.begin(), m_deletingAccounts.end(), id), m_deletingAccounts.end());
-        AddLog(L"Could not delete all account browser data. Account retained; try deletion again.");
+        AddLog(id == 0 ? L"Old account profile cleanup will retry on next launch." : L"Could not delete all account browser data. Account retained; try deletion again.");
     };
     if (profiles.empty()) {
+        if (id == 0) { AddLog(L"Old deleted-account browser data cleared."); return; }
         const auto result = m_store->Execute("DELETE FROM sportly_accounts WHERE id=?;", {std::to_string(id)});
         if (!result.success) { fail(); return; }
         m_deletingAccounts.erase(std::remove(m_deletingAccounts.begin(), m_deletingAccounts.end(), id), m_deletingAccounts.end());
