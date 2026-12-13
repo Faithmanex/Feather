@@ -171,6 +171,21 @@ constexpr wchar_t kSportlyBridgePart2[] = LR"JS(
     });
     return { ok: true };
   }
+  function openSiteLogin() {
+    // The two supported sites use different login controls. Click the site's
+    // own visible Login/Sign In control, never the extension's subscription UI.
+    var controls = document.querySelectorAll("a,button,[role='button']");
+    for (var i = 0; i < controls.length; i++) {
+      var el = controls[i];
+      if (!visible(el) || el.closest("#sbfb-hud,#sbfb-auth-modal,#fpc-hud,#fpc-auth-modal")) continue;
+      var href = el.getAttribute("href") || "";
+      var label = txt(el).replace(/\s+/g, " ").trim();
+      if (!/(?:^|\/)(?:log-?in|sign-?in)(?:[/?#]|$)/i.test(href) &&
+          !/^(?:log\s?in|sign\s?in)$/i.test(label)) continue;
+      try { el.click(); return true; } catch (e) {}
+    }
+    return false;
+  }
   function selectFirstOutcome() {
     var sels = ["[data-op*='outcome']", ".m-outcome", "[class*='outcome']", "[class*='odd']", "button"];
     for (var i = 0; i < sels.length; i++) {
@@ -316,7 +331,7 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
   function handle(msg) {
     if (!msg || !msg.cmd) return;
     var reply = function (extra) {
-      post(Object.assign({ type: "result", cmd: msg.cmd }, extra || {}));
+      post(Object.assign({ type: "result", cmd: msg.cmd, manual: msg.manual === true }, extra || {}));
     };
     switch (msg.cmd) {
       case "scroll_to":
@@ -328,13 +343,16 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
         var fr = fillCredentials(pendingCreds.phone, pendingCreds.password);
         if (!fr.ok) {
           var tries = 0;
+          var opened = openSiteLogin();
           var t = setInterval(function () {
             tries++;
-            if (!pendingCreds || tries > 20) { clearInterval(t); return; }
-            if (fillCredentials(pendingCreds.phone, pendingCreds.password).ok) { pendingCreds = null; clearInterval(t); }
+            if (!pendingCreds) { clearInterval(t); return; }
+            var retry = fillCredentials(pendingCreds.phone, pendingCreds.password);
+            if (retry.ok) { pendingCreds = null; clearInterval(t); reply(retry); return; }
+            if (!opened) opened = openSiteLogin();
+            if (tries > 20) { pendingCreds = null; clearInterval(t); reply(retry); }
           }, 500);
-        } else pendingCreds = null;
-        reply(fr);
+        } else { pendingCreds = null; reply(fr); }
         break;
       case "fill_betslip":
         reply(selectFirstOutcome());

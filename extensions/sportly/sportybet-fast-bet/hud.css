@@ -99,6 +99,8 @@
 }
 .sbfb-row { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; flex-wrap: wrap; }
 .sbfb-row label { color: #9aa0bd; font-size: 11px; white-space: nowrap; }
+.sbfb-aux-row { flex-wrap: nowrap; }
+.sbfb-aux-row #sbfb-auxshow { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #94a3b8; font-size: 11px; }
 #sbfb-hud input[type="number"],
 #sbfb-hud input[type="text"],
 #sbfb-hud input[type="email"],

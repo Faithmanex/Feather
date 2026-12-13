@@ -533,7 +533,7 @@
       if (fn()) return true;
       await sleep(stepMs || 100);
     }
-    return fn();
+    return token !== undefined && token !== S.epoch ? false : fn();
   }
 
   // A token is the epoch at the moment an action started. It goes stale the
@@ -725,24 +725,27 @@
 
   // Open the betslip, hard. Keeps hitting every expand affordance until it is
   // open; returns true the instant it is, and only false after the budget.
-  async function ensureSlipExpanded() {
+  async function ensureSlipExpanded(token) {
     if (slipExpanded()) return true;
     const handles = expandHandles();
     if (!handles.length) {
       await sleep(150);
-      return slipExpanded();
+      return !stale(token) && slipExpanded();
     }
     const deadline = Date.now() + 1800;
     while (Date.now() < deadline) {
       for (const h of expandHandles()) {
+        if (stale(token)) return false;
         uclick(h);
         await sleep(60);
+        if (stale(token)) return false;
         if (slipExpanded()) return true;
       }
       await sleep(80);
+      if (stale(token)) return false;
       if (slipExpanded()) return true;
     }
-    return slipExpanded();
+    return !stale(token) && slipExpanded();
   }
 
   // Does the slip already hold our outcome? (checks active button state + expanded list + collapsed bar)
@@ -788,6 +791,7 @@
 
   async function typeStake(value) {
     const target = String(value);
+    const token = S.epoch;
     if (stakeShown() === target) return true;
     const keypad = () => $(".stake-keyboard");
     const kbOpen = () => { const k = keypad(); return !!k && k.offsetWidth > 0; };
@@ -795,16 +799,18 @@
     const trig0 = $("[data-op='betslip-keyboard-trigger']");
     if (!trig0) { log("no stake trigger found"); return false; }
     uclick(trig0);
-    if (!(await waitUntil(() => kbOpen() && !!$(".stake-keyboard button[data-op='appendKey']"), 2500, 40))) {
+    if (!(await waitUntil(() => kbOpen() && !!$(".stake-keyboard button[data-op='appendKey']"), 2500, 40, token))) {
       log("keypad did not open"); return false;
     }
     await sleep(110);   // short settle; the retry below absorbs a rare dropped tap
+    if (stale(token)) return false;
 
     // Mark a critical section: the stuck-lock watchdog must not force-release
     // (epoch bump / parallel keypad taps) while these keys are being pressed.
     S._critical = true;
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
+        if (stale(token)) return false;
         const kb = keypad();
         if (!kb || !kb.isConnected) break;
 
@@ -815,31 +821,36 @@
         if (stakeShown() !== "" && stakeShown() !== "0") {
           const clr = $("[data-op='clearAll']", kb);
           if (clr) uclick(clr);
-          await waitUntil(() => stakeShown() === "" || stakeShown() === "0", 400, 30);
+          await waitUntil(() => stakeShown() === "" || stakeShown() === "0", 400, 30, token);
         }
 
         // Type; advance the instant the field reflects EXACTLY what we've typed.
         const key = (t) => $$("button[data-op='appendKey']", kb).find((b) => (b.textContent || "").trim() === t);
         let typed = "";
         for (const d of target) {
+          if (stale(token)) return false;
           const btn = key(d);
           if (!btn) { log("keypad missing digit " + d); break; }
           uclick(btn);
           typed += d;
-          await waitUntil(() => stakeShown() === typed, 200, 30);
+          await waitUntil(() => stakeShown() === typed, 200, 30, token);
         }
+
+        if (stale(token)) return false;
 
         const done = $("[data-op='done-bottom']", kb);
         if (done) uclick(done);
         // Return as soon as the keypad closes instead of a fixed 500ms wait.
-        await waitUntil(() => { const k = keypad(); return !k || k.offsetWidth === 0; }, 900, 40);
+        await waitUntil(() => { const k = keypad(); return !k || k.offsetWidth === 0; }, 900, 40, token);
+
+        if (stale(token)) return false;
 
         const shown = stakeShown();
         if (shown === target) return true;
         log(`stake shows ${shown} (wanted ${target}) — retry ${attempt + 1}`);
         const t = $("[data-op='betslip-keyboard-trigger']");
         if (t) uclick(t);
-        if (!(await waitUntil(() => kbOpen() && !!$(".stake-keyboard button[data-op='appendKey']"), 1500, 40))) break;
+        if (!(await waitUntil(() => kbOpen() && !!$(".stake-keyboard button[data-op='appendKey']"), 1500, 40, token))) break;
         await sleep(110);
       }
       return false;
@@ -1235,8 +1246,7 @@
       }
       if (withConfirm && S.stage === "idle" && S._placed) postSettlementFlow(team);
     } finally {
-      S.chain = false;
-      S._chainToken = null;
+      if (S._chainToken === token) { S.chain = false; S._chainToken = null; }
       release(token);
       renderHud();
     }
@@ -1291,8 +1301,7 @@
         postSettlementFlow(team);
       }
     } finally {
-      S.chain = false;
-      S._chainToken = null;
+      if (S._chainToken === token) { S.chain = false; S._chainToken = null; }
       release(token);
       renderHud();
     }
@@ -1371,8 +1380,9 @@
     return 0;
   }
 
-  async function clearAllBetslipSelections() {
+  async function clearAllBetslipSelections(token) {
     for (let pass = 0; pass < 5; pass++) {
+      if (stale(token)) return;
       let acted = false;
 
       // 1) Collapsed single-selection bar: click its trash icon.
@@ -1382,34 +1392,41 @@
       if (singleRemove && singleRemove.offsetWidth > 0) {
         uclick(singleRemove);
         await sleep(500);
+        if (stale(token)) return;
         acted = true;
         if (selectionCount() === 0) break;
         continue;
       }
 
       // 2) Expanded (or multiple) slip: remove-all, then per-row trash fallback.
-      if (!slipExpanded() && !(await ensureSlipExpanded())) break;
+      if (!slipExpanded() && !(await ensureSlipExpanded(token))) break;
+      if (stale(token)) return;
 
       const ra = $("[data-op='betslip-remove-all']");
       if (ra && ra.offsetWidth > 0) {
         uclick(ra);
-        await waitUntil(() => !!$("[data-op='remove-betslip-confirm-dialog-ok']"), 1200, 60);
+        await waitUntil(() => !!$("[data-op='remove-betslip-confirm-dialog-ok']"), 1200, 60, token);
+        if (stale(token)) return;
         const okBtns = $$("[data-op='remove-betslip-confirm-dialog-ok']");
         const ok = okBtns.find((b) => b.offsetWidth > 0) || okBtns[0];
         if (ok) { uclick(ok); await sleep(300); }
+        if (stale(token)) return;
         acted = true;
       }
       for (const sel of slipSelections()) {
+        if (stale(token)) return;
         const trash = sel.querySelector('[role="button"]') || sel.querySelector("svg");
         if (trash) { uclick(trash); await sleep(250); acted = true; }
       }
+
+      if (stale(token)) return;
 
       if (selectionCount() === 0) break;
       if (!acted) break;
     }
 
     // 3) Only collapse the drawer once the slip is actually empty.
-    if (selectionCount() === 0 && slipExpanded()) {
+    if (!stale(token) && selectionCount() === 0 && slipExpanded()) {
       const closeHandle = $("[data-op='fast-betslip-single-close'], [data-op='fast-betslip-multiple-close']");
       if (closeHandle && closeHandle.offsetWidth > 0) {
         uclick(closeHandle);
@@ -1425,12 +1442,13 @@
   // state. Touches neither the lock nor the epoch, so it is safe to call while
   // already holding the lock (e.g. a team switch mid-attack) — doing so must
   // NOT invalidate the caller's own token.
-  async function clearFlow(silent) {
+  async function clearFlow(silent, token) {
     // 0) cancel pick mode if active
     cancelPickMode();
 
     // 1) close confirm modal if open
     await dismissConfirmModal();
+    if (stale(token)) return;
 
     // 2) close keypad if open
     const kb = $(".stake-keyboard");
@@ -1439,11 +1457,13 @@
       if (done) {
         uclick(done);
         await sleep(200);
+        if (stale(token)) return;
       }
     }
 
     // 3) thoroughly clear and remove all active bet selections
-    await clearAllBetslipSelections();
+    await clearAllBetslipSelections(token);
+    if (stale(token)) return;
 
     S.stage = "idle";
     S.team = null;
@@ -1480,13 +1500,35 @@
     const token = S.epoch;     // cancelFlow now owns the lock
     S.busy = true; S.heldBy = "reset"; S.heldKey = "reset"; S.busySince = Date.now();
     try {
-      await clearFlow(silent);
+      await clearFlow(silent, token);
     } catch (e) {
       log("cancel error: " + e.message);
     } finally {
       release(token);
       renderHud();
     }
+  }
+
+  // The HUD X is an emergency stop. It does not start another reset: pressing
+  // it while reset is busy must release the UI immediately and prevent the old
+  // cleanup from issuing later clicks when its pending wait resolves.
+  function forceCancel() {
+    const sentOrder = !!S._apiRequestSent;
+    S.epoch++;
+    S.chain = false; S._chainToken = null;
+    S._restakeTarget = null;
+    S._rebetQueued = false;
+    S._activityAbort = true;
+    S._activityGen = (S._activityGen || 0) + 1;
+    while (S.waiters.length) { try { S.waiters.shift().resolve(null); } catch (_) {} }
+    try { S._apiAbort?.abort(); } catch (_) {}
+    S.busy = false; S.heldBy = ""; S.heldKey = ""; S.busySince = 0;
+    S.stage = "idle"; S.team = null; S.confirmOpenSeen = false;
+    S.oddsChangedDuringConfirm = false;
+    S._placed = false;
+    cancelPickMode();
+    log(sentOrder ? "force stopped; order may have reached the site — check bet history" : "force stopped");
+    renderHud();
   }
 
   // =====================================================================
@@ -2431,7 +2473,7 @@
           <button id="fpc-m-cancel" class="fpc-m-btn fpc-m-x" title="Cancel / Reset">✕</button>
         </div>
         <span class="fpc-sp"></span>
-        <button id="fpc-min" title="minimize">–</button>
+        <button id="fpc-min" type="button" title="Minimize HUD (-)" aria-label="Minimize HUD">–</button>
         <button id="fpc-close" title="hide HUD (Ctrl+Shift+F to reopen)">×</button>
       </div>
       <div id="fpc-body">
@@ -2506,7 +2548,7 @@
           <button id="fpc-pickhome">Pick Home</button>
           <button id="fpc-pickaway">Pick Away</button>
         </div>
-        <div class="fpc-row"><label>Aux market</label><span id="fpc-auxshow" style="font-size:11px;color:#94a3b8;flex:1;word-break:break-word;">Loading…</span></div>
+        <div class="fpc-row fpc-aux-row"><label>Aux market</label><span id="fpc-auxshow">Loading…</span></div>
         <div class="fpc-foot"><button id="fpc-pickaux" title="On the other game's football.com tab, click this and then its outcome">Pick Aux</button><button id="fpc-clearaux">Clear Aux</button></div>
         <div class="fpc-foot">
           <label><input type="checkbox" id="fpc-autoconfirm"> One-shot auto-confirm (1-2-3 / 4-5-6)</label>
@@ -2598,7 +2640,7 @@
     const h = S.hudEl;
 
     const mCancel = h.querySelector("#fpc-m-cancel");
-    if (mCancel) mCancel.addEventListener("click", (e) => { e.stopPropagation(); cancelFlow(true); });
+    if (mCancel) mCancel.addEventListener("click", (e) => { e.stopPropagation(); forceCancel(); });
 
     const apiDirectCb = h.querySelector("#fpc-apidirect");
     if (apiDirectCb) {
@@ -2921,6 +2963,8 @@
       bodyEl.style.display = min ? "none" : "";
       h.classList.toggle("collapsed", min);
       minBtn.textContent = min ? "+" : "–";
+      minBtn.title = min ? "Expand HUD (= or +)" : "Minimize HUD (-)";
+      minBtn.setAttribute("aria-label", min ? "Expand HUD" : "Minimize HUD");
       clampHudToViewport(h);
     };
     minBtn.addEventListener("click", () => {
@@ -3299,11 +3343,36 @@
   function pickLabel(side) {
     return side === "home" ? "Pick Home" : side === "away" ? "Pick Away" : side === "single" ? "Pick Option" : side === "aux" ? "Pick Aux" : "Pick Market";
   }
+  function auxFixtureName() {
+    const names = [...document.querySelectorAll('[class*="team-name"], [data-op*="team-name"]')]
+      .filter(el => el.getClientRects().length)
+      .map(el => (el.textContent || "").replace(/\s+\d{1,2}$/, "").trim())
+      .filter(Boolean);
+    if (names.length === 2 && names[0] !== names[1]) return `${names[0]} vs ${names[1]}`;
+    const heading = document.querySelector('h1, [class*="match-title"], [class*="event-title"]');
+    const title = (heading?.textContent || document.title || "").replace(/\s*[-|]\s*football\.com.*$/i, "").trim();
+    return /\S+\s+(?:vs?\.?|–|—)\s+\S+/i.test(title) ? title : "";
+  }
+  function auxSummary(p) {
+    const odds = Number(p.odds);
+    const price = odds > 1 ? odds.toFixed(2) : "";
+    const rawLabel = String(p.option || p.outcome || p.label || "").trim();
+    const label = !p.option && !p.outcome && price
+      ? rawLabel.replace(new RegExp(`(?:^|\\s+)${price.replace('.', '\\.')}\\s*$`), "").trim()
+      : rawLabel;
+    const detail = `${p.dataOp || ""} ${p.specifier || ""}`;
+    const sides = [...detail.matchAll(/\b(over|under)\b/ig)];
+    const side = sides.length === 1 || sides.length > 2 ? sides.at(-1)[1] : "";
+    const line = detail.match(/(?:total=|\b)(\d+\.\d+)\b/i)?.[1];
+    const option = label || (side ? `${side}${line ? ` ${line}` : ""}` : p.marketTitle || "Option");
+    return [p.fixture || p.eventId, option, price].filter(Boolean).join(" · ");
+  }
   function renderAuxInfo() {
     const el = S.hudEl && S.hudEl.querySelector("#fpc-auxshow");
     if (!el) return;
     const p = S.auxPick;
-    el.textContent = !S.auxReady ? "Loading…" : p ? `${p.fixture || p.eventId} · ${p.marketTitle} · ${p.label}` : "Off";
+    el.textContent = !S.auxReady ? "Loading…" : p ? auxSummary(p) : "Off";
+    el.title = p ? auxSummary(p) : "";
   }
   function renderPickInfo() {
     const el = S.hudEl && S.hudEl.querySelector("#fpc-pickshow");
@@ -3388,9 +3457,9 @@
             marketKey: single.getAttribute("market-key") || single.getAttribute("data-market-id") || "" };
           const resolved = await apiAuxSelection(candidate).catch(() => null);
           if (picking !== "aux") return;
-          const fixture = (document.title || "").replace(/\s*[-|]\s*football\.com.*$/i, "").trim();
+          const fixture = auxFixtureName();
           S.auxPick = { ...candidate, ...(resolved ? { marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier } : {}),
-            fixture: /^football\.com$/i.test(fixture) ? "" : fixture };
+            fixture, option: resolved?.outcome || "", odds: resolved?.odds || candidate.odds };
           S.auxReady = true;
           try { chrome.storage.local.set({ fpcAuxPick: S.auxPick }); } catch (_) {}
           renderAuxInfo(); queueConfigBroadcast(true);
@@ -4565,7 +4634,7 @@
   function onKey(e) {
     try { ensureAudioUnlocked(); } catch (_) {}
     const tag = (e.target && e.target.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || (e.target && e.target.isContentEditable)) return;
+    if (tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable)) return;
     const k = e.key;
     // Ctrl+Shift+F toggles HUD visibility
     if (e.ctrlKey && e.shiftKey && k.toLowerCase() === "f") {
@@ -4592,6 +4661,20 @@
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    // The header's +/– button and these keyboard keys control the same HUD
+    // state. Do not take the keys while a form field owns focus.
+    if ((k === "+" || k === "=" || k === "NumpadAdd" ||
+         k === "-" || k === "_" || k === "NumpadSubtract") && !e.repeat) {
+      const h = S.hudEl;
+      if (h && h.style.display !== "none") {
+        const minimize = k === "-" || k === "_" || k === "NumpadSubtract";
+        if (h.classList.contains("collapsed") !== minimize) h.querySelector("#fpc-min")?.click();
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
 
     if (!window.SportlyAuth || !window.SportlyAuth.isLoggedIn()) {
       if (
@@ -4728,7 +4811,11 @@
               const bodyEl = S.hudEl.querySelector("#fpc-body");
               const minBtn = S.hudEl.querySelector("#fpc-min");
               if (bodyEl) bodyEl.style.display = "none";
-              if (minBtn) minBtn.textContent = "+";
+              if (minBtn) {
+                minBtn.textContent = "+";
+                minBtn.title = "Expand HUD (= or +)";
+                minBtn.setAttribute("aria-label", "Expand HUD");
+              }
               S.hudEl.classList.add("collapsed");
             }
             clampHudToViewport(S.hudEl);

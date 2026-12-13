@@ -25,24 +25,51 @@
     </header>
 
     <div class="settings hidden" id="settings">
-      <label>Backend URL <input id="backendUrl" type="text" spellcheck="false" /></label>
-      <label>Pairing token <input id="token" type="password" spellcheck="false" /></label>
+      <label>Agent mode
+        <select id="agentMode">
+          <option value="built-in">Use AI API in Feather</option>
+          <option value="external">Existing backend connection</option>
+        </select>
+      </label>
+      <div id="builtInSettings">
+        <label>AI service
+          <select id="provider">
+            <option value="deepseek">DeepSeek</option>
+            <option value="gemini">Gemini</option>
+            <option value="openai">ChatGPT / OpenAI</option>
+            <option value="claude">Claude</option>
+          </select>
+        </label>
+        <label>Model <input id="model" type="text" spellcheck="false" /></label>
+        <label>API key <input id="apiKey" type="password" spellcheck="false" placeholder="Saved in Windows credentials" /></label>
+      </div>
+      <div id="externalSettings" class="hidden">
+        <label>Backend URL <input id="backendUrl" type="text" spellcheck="false" /></label>
+        <label>Backend token <input id="token" type="password" spellcheck="false" /></label>
+      </div>
       <label class="check">
         <input type="checkbox" id="requireApproval" />
         <span>Ask before consequential actions (send, delete, place bet&hellip;)</span>
       </label>
       <div class="settings-actions">
-        <button id="btnSave" title="Save the backend URL, pairing token and approval setting">Save</button>
+        <button id="btnSave" title="Save agent settings">Save</button>
         <button id="btnTest" class="ghost" title="Call the backend and report whether it answers">Test connection</button>
         <span id="statusLine" class="status"></span>
+      </div>
+      <div class="pair-settings">
+        <strong>Pair an agent on this VPS</strong>
+        <button id="pairToggle" class="ghost" type="button">Enable local pairing</button>
+        <label>Local API <input id="pairUrl" type="text" readonly value="http://127.0.0.1:8788" /></label>
+        <label>Pairing token <input id="pairToken" type="text" readonly /></label>
+        <span id="pairStatus" class="status">Local agents only. Actions use Feather's approval prompts.</span>
       </div>
       <div class="open-row">
         <input id="openUrl" type="text" spellcheck="false" placeholder="Open a URL in a new panel…" />
         <button id="btnOpen" class="ghost" title="Open this URL in a new panel">Open</button>
       </div>
       <p class="hint">
-        The model key stays on this machine in the backend's <code>.env</code>. The agent never
-        fills password or card fields, and stops before a bet is confirmed.
+        API keys are saved in this Windows user's Credential Manager. The agent
+        never fills password or card fields, and stops before a bet is confirmed.
       </p>
     </div>
 

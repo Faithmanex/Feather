@@ -235,7 +235,7 @@
           <button id="sbfb-m-cancel" class="sbfb-m-btn sbfb-m-x" title="Cancel / Reset">✕</button>
         </div>
         <span class="sbfb-sp"></span>
-        <button id="sbfb-min" title="minimize">–</button>
+        <button id="sbfb-min" type="button" title="Minimize HUD (-)" aria-label="Minimize HUD">–</button>
         <button id="sbfb-close" title="hide HUD (Ctrl+Shift+F)">×</button>
       </div>
       <div id="sbfb-body">
@@ -309,7 +309,7 @@
           <button id="sbfb-pickhome">Pick Home</button>
           <button id="sbfb-pickaway">Pick Away</button>
         </div>
-        <div class="sbfb-row"><label>Aux market</label><span id="sbfb-auxshow" style="font-size:11px;color:#94a3b8;flex:1;word-break:break-word;">Off</span></div>
+        <div class="sbfb-row sbfb-aux-row"><label>Aux market</label><span id="sbfb-auxshow">Off</span></div>
         <div class="sbfb-foot"><button id="sbfb-pickaux" title="On the other game's tab, click this and then its outcome">Pick Aux</button><button id="sbfb-clearaux">Clear Aux</button></div>
         <div class="sbfb-foot"><label><input type="checkbox" id="sbfb-auxfallback"> Place single if aux unavailable</label></div>
         <div class="sbfb-foot"><label><input type="checkbox" id="sbfb-autoconfirm"> One-shot auto-confirm (1-2-3 / 4-5-6)</label></div>
@@ -698,7 +698,15 @@
     if (mCancelBtn) {
       mCancelBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        cancelFlow(true);
+        S.epoch++; S.chain = false; S._chainToken = null;
+        S._restakeTarget = null; S._rebetQueued = false;
+        S._activityAbort = true; S._activityGen = (S._activityGen || 0) + 1;
+        try { S._apiAbort?.abort(); } catch (_) {}
+        while (S.waiters?.length) { try { S.waiters.shift().resolve(null); } catch (_) {} }
+        S.busy = false; S.heldBy = ""; S.heldKey = ""; S.busySince = 0;
+        S.stage = "idle"; S.team = null;
+        log("force stopped; check bet history if an order was already sent");
+        renderHud();
       });
     }
 
@@ -789,11 +797,14 @@
       bodyEl.style.display = min ? "none" : "";
       h.classList.toggle("collapsed", min);
       minBtn.textContent = min ? "+" : "–";
+      minBtn.title = min ? "Expand HUD (= or +)" : "Minimize HUD (-)";
+      minBtn.setAttribute("aria-label", min ? "Expand HUD" : "Minimize HUD");
       clampHudToViewport(h);
     };
     minBtn.addEventListener("click", () => {
       const isMin = bodyEl.style.display === "none";
       applyMinimized(!isMin);
+      try { chrome.storage.local.set({ sbfbMin: !isMin }); } catch (_) {}
     });
     h.querySelector("#sbfb-close").addEventListener("click", () => {
       S._hudClosedByUser = true;
@@ -1724,11 +1735,38 @@
     return side === "home" ? "Pick Home" : side === "away" ? "Pick Away" : side === "single" ? "Pick Option" : side === "aux" ? "Pick Aux" : "Pick Market";
   };
 
+  function auxFixtureName() {
+    const names = [...document.querySelectorAll('[class*="team-name"]')]
+      .filter(el => el.getClientRects().length)
+      .map(el => (el.textContent || "").replace(/\s+\d{1,2}$/, "").trim())
+      .filter(Boolean);
+    if (names.length === 2 && names[0] !== names[1]) return `${names[0]} vs ${names[1]}`;
+    const heading = document.querySelector('h1, [class*="match-title"], [class*="event-title"]');
+    const title = (heading?.textContent || document.title || "").replace(/\s*[-|]\s*SportyBet.*$/i, "").trim();
+    return /\S+\s+(?:vs?\.?|–|—)\s+\S+/i.test(title) ? title : "";
+  }
+
+  function auxSummary(p) {
+    const odds = Number(p.odds);
+    const price = odds > 1 ? odds.toFixed(2) : "";
+    const rawLabel = String(p.option || p.outcome || p.label || "").trim();
+    const label = !p.option && !p.outcome && price
+      ? rawLabel.replace(new RegExp(`(?:^|\\s+)${price.replace('.', '\\.')}\\s*$`), "").trim()
+      : rawLabel;
+    const detail = `${p.dataOp || ""} ${p.specifier || ""}`;
+    const sides = [...detail.matchAll(/\b(over|under)\b/ig)];
+    const side = sides.length === 1 || sides.length > 2 ? sides.at(-1)[1] : "";
+    const line = detail.match(/(?:total=|\b)(\d+\.\d+)\b/i)?.[1];
+    const option = label || (side ? `${side}${line ? ` ${line}` : ""}` : p.marketTitle || "Option");
+    return [p.fixture || p.eventId, option, price].filter(Boolean).join(" · ");
+  }
+
   SB.renderAuxInfo = function renderAuxInfo() {
     const el = S.hudEl && S.hudEl.querySelector("#sbfb-auxshow");
     if (!el) return;
     const p = S.auxPick;
-    el.textContent = !S.auxReady ? "Loading…" : p ? `${p.fixture || p.eventId} · ${p.marketTitle} · ${p.label}` : "Off";
+    el.textContent = !S.auxReady ? "Loading…" : p ? auxSummary(p) : "Off";
+    el.title = p ? auxSummary(p) : "";
   };
 
   SB.renderPickInfo = function renderPickInfo() {
@@ -1839,9 +1877,9 @@
           index: outcomeBtns(card).indexOf(cell), odds: btnOdds(cell) };
         const resolved = typeof SB.apiAuxSelection === "function" ? await SB.apiAuxSelection(desc) : null;
         if (picking !== "aux") return;
-        const fixture = (document.title || "").replace(/\s*[-|]\s*SportyBet.*$/i, "").trim();
+        const fixture = auxFixtureName();
         S.auxPick = { ...desc, ...(resolved ? { marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier } : {}),
-          fixture: /^sportybet$/i.test(fixture) ? "" : fixture };
+          fixture, option: resolved?.outcome || "", odds: resolved?.odds || desc.odds };
         S.auxReady = true;
         try { chrome.storage.local.set({ sbfbAuxPick: S.auxPick }); } catch (_) {}
         SB.renderAuxInfo();

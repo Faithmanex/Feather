@@ -7,6 +7,7 @@
 const pending = new Map();
 let seq = 0;
 const panelListeners = [];
+const pairListeners = [];
 
 if (window.chrome?.webview) {
   window.chrome.webview.addEventListener('message', (event) => {
@@ -27,6 +28,9 @@ if (window.chrome?.webview) {
     if (msg.type === 'agent:panels') {
       for (const fn of panelListeners) fn(msg.panels);
     }
+    if (msg.type === 'agent:pair-request') {
+      for (const fn of pairListeners) fn(msg);
+    }
   });
 }
 
@@ -46,4 +50,14 @@ export function call(tool, args = {}) {
 /** Subscribe to the host's panel list. Fires immediately with the current one. */
 export function onPanels(fn) {
   panelListeners.push(fn);
+}
+
+export function onPairRequest(fn) {
+  pairListeners.push(fn);
+}
+
+export function sendPairResult(id, result) {
+  window.chrome?.webview?.postMessage({
+    type: 'agent:pair-result', id, result: JSON.stringify(result),
+  });
 }

@@ -112,6 +112,9 @@ button.preset:hover:not(:disabled) {
   display: none;
 }
 
+.settings .hidden { display: none; }
+#builtInSettings, #externalSettings { display: grid; gap: 8px; }
+
 .settings label {
   display: grid;
   gap: 4px;
@@ -121,6 +124,15 @@ button.preset:hover:not(:disabled) {
 
 .settings input[type="text"],
 .settings input[type="password"] {
+  background: #0a0e13;
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+}
+
+.settings select {
   background: #0a0e13;
   border: 1px solid var(--line);
   color: var(--text);
@@ -141,6 +153,15 @@ button.preset:hover:not(:disabled) {
   gap: 8px;
   align-items: center;
 }
+
+.pair-settings {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.pair-settings strong { font-size: 12px; }
 
 button {
   background: var(--accent);

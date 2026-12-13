@@ -12,10 +12,12 @@
 #include <functional>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include "WebView2.h"
 #include "WebView2EnvironmentOptions.h"
 #include "wil/com.h"
 #include "Agent/AgentHost.h"
+#include "Agent/AgentPairServer.h"
 #include "Storage/SqliteStore.h"
 
 namespace Feather {
@@ -46,6 +48,7 @@ struct SportlyPanel {
     bool hasBetTiming{false};
     bool ready{false};
     bool retried{false};
+    bool manualLoginPending{false};
     double zoomFactor{1.0};
     // WebView2 resets the document zoom to 1.0 on every navigation and reports
     // it through ZoomFactorChanged, which used to clobber the user's zoom
@@ -161,6 +164,7 @@ private:
 
     void OnPanelNavigationCompleted(SportlyPanel* panel);
     void MaybeAutoLogin(SportlyPanel* panel);
+    void FillLogin(SportlyPanel* panel);
     void ApplyRulesToPanel(SportlyPanel* panel);
     // Tell the panel's page what WebView2 zoom it is being rendered at, so the
     // injected extension HUD can counter-scale and stay readable.
@@ -192,6 +196,7 @@ private:
     wil::com_ptr<ICoreWebView2Controller> m_agentController;
     wil::com_ptr<ICoreWebView2> m_agentWebView;
     AgentHost m_agentHost;
+    AgentPairServer m_pairServer;
     bool m_agentVisible{false};
     int64_t m_nextAdhocPanel{-1};
 
@@ -204,6 +209,7 @@ private:
     int64_t m_nextPanelId{1};
     std::vector<int64_t> m_pendingLogin;
     std::vector<int64_t> m_pendingOpenAccounts;
+    std::unordered_set<int64_t> m_pendingManualLoginAccounts;
     std::unordered_map<int64_t, ULONGLONG> m_betSentAt;
     bool m_visible{false};
     bool m_vpsRunning{false};

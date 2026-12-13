@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+
+let listener;
+let lastRequest;
+let providerReply;
+globalThis.window = {
+  chrome: { webview: {
+    addEventListener(_name, fn) { listener = fn; },
+    postMessage(request) {
+      lastRequest = request;
+      queueMicrotask(() => listener({ data: {
+        type: 'agent:result', id: request.id, ok: true,
+        result: { status: 200, body: JSON.stringify(providerReply) },
+      } }));
+    },
+  } },
+};
+
+const { providerTurn, providerStep, resetProviderTask, isSupportedAction, MODELS } =
+  await import('../agent-panel/provider.js');
+
+const decision = JSON.stringify({ text: 'Opening the view.', done: false,
+  action: { name: 'open_panel', args: { url: 'https://example.com' } } });
+const replies = {
+  openai: { output: [{ type: 'message', content: [{ type: 'output_text', text: decision }] }] },
+  deepseek: { choices: [{ message: { content: decision } }] },
+  gemini: { candidates: [{ content: { parts: [{ text: decision }] } }] },
+  claude: { content: [{ type: 'text', text: decision }] },
+};
+
+for (const provider of Object.keys(replies)) {
+  resetProviderTask();
+  providerReply = replies[provider];
+  const settings = { provider, model: MODELS[provider] };
+  const first = await providerTurn(settings, 'Open example.com', 'PANELS: none', false);
+  assert.equal(first.action.name, 'open_panel');
+  assert.equal(first.done, false);
+  const body = JSON.parse(JSON.parse(lastRequest.args).body);
+  assert.equal(lastRequest.tool, 'ai_request');
+  assert.equal(provider === 'openai' ? body.input[0].content.includes('Open example.com') :
+    provider === 'gemini' ? body.contents[0].parts[0].text.includes('Open example.com') :
+    provider === 'claude' ? body.messages[0].content.includes('Open example.com') :
+      body.messages[1].content.includes('Open example.com'), true);
+
+  providerReply = provider === 'openai'
+    ? { output: [{ type: 'message', content: [{ type: 'output_text', text: '{"text":"Done.","done":true,"action":null}' }] }] }
+    : provider === 'gemini'
+    ? { candidates: [{ content: { parts: [{ text: '{"text":"Done.","done":true,"action":null}' }] } }] }
+    : provider === 'claude'
+      ? { content: [{ type: 'text', text: '{"text":"Done.","done":true,"action":null}' }] }
+      : { choices: [{ message: { content: '{"text":"Done.","done":true,"action":null}' } }] };
+  const second = await providerStep(settings, { ok: true }, 'PAGE: Example');
+  assert.equal(second.done, true);
+}
+
+assert.equal(isSupportedAction('place_bet'), false);
+assert.equal(isSupportedAction('capture_screenshot'), false);
+console.log('Agent provider adapters passed.');

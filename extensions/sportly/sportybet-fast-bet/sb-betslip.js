@@ -404,9 +404,10 @@
   };
 
   SB.dismissConfirmModal = async function dismissConfirmModal() {
+    const cancelEpoch = S.epoch;
     if (!SB.confirmModalOpen()) return true;
     const c = SB.getConfirmCancelButton();
-    if (c) { SB.uclick(c); await waitUntil(() => !SB.confirmModalOpen(), 1500, 60); }
+    if (c) { if (S.epoch !== cancelEpoch) return; SB.uclick(c); await waitUntil(() => !SB.confirmModalOpen(), 1500, 60); }
     S.confirmOpenSeen = false;
     return !SB.confirmModalOpen();
   };
@@ -951,6 +952,7 @@
   };
 
   SB.collapseBetslipDrawer = async function collapseBetslipDrawer() {
+    const cancelEpoch = S.epoch;
     if (SB.isDesktop()) return true;
     if (!SB.slipShown()) return true;
 
@@ -959,7 +961,7 @@
         ".wrapper-item.middle.close, .wrapper-item.close, [data-op='empty-betslip-popup'] .close, [data-op='fast-betslip-single-close'], [data-op='fast-betslip-multiple-close'], [data-op='fast-betslip-close'], [data-op='betslip-close'], [data-op='close-betslip'], .m-betslips-close, .m-betslip-close, .head-container .close"
       );
       if (closeHandle && vis(closeHandle)) {
-        SB.uclick(closeHandle);
+        if (S.epoch !== cancelEpoch) return; SB.uclick(closeHandle);
         await sleep(200);
         if (!SB.slipShown()) return true;
       }
@@ -968,21 +970,21 @@
       if (emptyPopup && vis(emptyPopup)) {
         const chevron = emptyPopup.querySelector(".icon-font-base, .close, .wrapper-item.middle");
         if (chevron && vis(chevron)) {
-          SB.uclick(chevron);
+          if (S.epoch !== cancelEpoch) return; SB.uclick(chevron);
           await sleep(200);
           if (!SB.slipShown()) return true;
         }
 
         const mask = $(".drawer__mask, .m-betslips-mask, .m-mask, [class*='mask']");
         if (mask && vis(mask)) {
-          SB.uclick(mask);
+          if (S.epoch !== cancelEpoch) return; SB.uclick(mask);
           await sleep(200);
           if (!SB.slipShown()) return true;
         }
 
         const betIcon = $(SEL.openBtn) || $(SEL.openBtnAlt);
         if (betIcon && vis(betIcon)) {
-          SB.uclick(betIcon);
+          if (S.epoch !== cancelEpoch) return; SB.uclick(betIcon);
           await sleep(200);
           if (!SB.slipShown()) return true;
         }
@@ -994,11 +996,12 @@
   };
 
   SB.clearAllBetslipSelections = async function clearAllBetslipSelections() {
+    const cancelEpoch = S.epoch;
     if (SB.isDesktop()) {
       for (let i = 0; i < 12; i++) {
         const dels = $$(".m-betslip-wrapper .m-icon-delete, .m-betslip-wrapper [class*=delete], .m-betslip-wrapper [class*=remove]").filter(vis);
         if (!dels.length) break;
-        SB.uclick(dels[0]);
+        if (S.epoch !== cancelEpoch) return; SB.uclick(dels[0]);
         await sleep(350);
       }
       log(SB.selectionCount() === 0 ? "betslip cleared" : `betslip still has ${SB.selectionCount()} selection(s)`);
@@ -1007,21 +1010,21 @@
 
     if (!SB.slipShown()) {
       if (S.bound) {
-        if (S.bound.homeBtn && SB.isBtnActive(S.bound.homeBtn)) { SB.uclick(S.bound.homeBtn); await sleep(150); }
-        if (S.bound.awayBtn && SB.isBtnActive(S.bound.awayBtn)) { SB.uclick(S.bound.awayBtn); await sleep(150); }
+        if (S.bound.homeBtn && SB.isBtnActive(S.bound.homeBtn)) { if (S.epoch !== cancelEpoch) return; SB.uclick(S.bound.homeBtn); await sleep(150); }
+        if (S.bound.awayBtn && SB.isBtnActive(S.bound.awayBtn)) { if (S.epoch !== cancelEpoch) return; SB.uclick(S.bound.awayBtn); await sleep(150); }
       }
       const activeBtns = $$(".m-outcome.is-active, .m-outcome.active, [aria-pressed='true']").filter(vis);
       for (const btn of activeBtns) {
-        SB.uclick(btn);
+        if (S.epoch !== cancelEpoch) return; SB.uclick(btn);
         await sleep(100);
       }
       const singleRemove = $(
         "[data-op='fast-betslip-single-content-remove'], [data-op='fast-betslip-single-remove'], [data-op='betslip-single-remove'], .m-fast-betslip-remove"
       );
       if (singleRemove && vis(singleRemove)) {
-        SB.uclick(singleRemove);
+        if (S.epoch !== cancelEpoch) return; SB.uclick(singleRemove);
         await sleep(250);
-        SB.checkAndDismissRemoveBetslipDialog(document.body || document);
+        if (S.epoch !== cancelEpoch) return; SB.checkAndDismissRemoveBetslipDialog(document.body || document);
       }
       if (SB.selectionCount() === 0) {
         log("betslip cleared");
@@ -1037,17 +1040,17 @@
         "[data-op='fast-betslip-single-content-remove'], [data-op='fast-betslip-single-remove'], [data-op='betslip-single-remove'], .m-fast-betslip-remove"
       );
       if (singleRemove && vis(singleRemove)) {
-        SB.uclick(singleRemove);
+        if (S.epoch !== cancelEpoch) return; SB.uclick(singleRemove);
         await sleep(350);
-        SB.checkAndDismissRemoveBetslipDialog(document.body || document);
+        if (S.epoch !== cancelEpoch) return; SB.checkAndDismissRemoveBetslipDialog(document.body || document);
         acted = true;
         if (SB.selectionCount() === 0) break;
       }
 
       if (!SB.slipShown() && !(await SB.ensureSlipExpanded())) {
         if (S.bound) {
-          if (S.bound.homeBtn && SB.isBtnActive(S.bound.homeBtn)) { SB.uclick(S.bound.homeBtn); await sleep(200); acted = true; }
-          if (S.bound.awayBtn && SB.isBtnActive(S.bound.awayBtn)) { SB.uclick(S.bound.awayBtn); await sleep(200); acted = true; }
+          if (S.bound.homeBtn && SB.isBtnActive(S.bound.homeBtn)) { if (S.epoch !== cancelEpoch) return; SB.uclick(S.bound.homeBtn); await sleep(200); acted = true; }
+          if (S.bound.awayBtn && SB.isBtnActive(S.bound.awayBtn)) { if (S.epoch !== cancelEpoch) return; SB.uclick(S.bound.awayBtn); await sleep(200); acted = true; }
         }
         break;
       }
@@ -1060,13 +1063,13 @@
         : $(SEL.removeAll);
 
       if (ra && vis(ra)) {
-        SB.uclick(ra);
+        if (S.epoch !== cancelEpoch) return; SB.uclick(ra);
         await waitUntil(
-          () => SB.selectionCount() === 0 || !!SB.checkAndDismissRemoveBetslipDialog(document.body || document),
+          () => SB.selectionCount() === 0 || (S.epoch === cancelEpoch && !!SB.checkAndDismissRemoveBetslipDialog(document.body || document)),
           1200,
           40
         );
-        SB.checkAndDismissRemoveBetslipDialog(document.body || document);
+        if (S.epoch !== cancelEpoch) return; SB.checkAndDismissRemoveBetslipDialog(document.body || document);
         await sleep(300);
         acted = true;
       }
@@ -1078,9 +1081,9 @@
             "[data-op='betslip-remove-item'], [data-op='remove-item'], [data-op='item-delete'], [data-op='delete'], .m-icon-delete, .m-icon-close, .m-icon-trash, .m-delete-btn, [class*='delete'], [class*='remove'], [class*='close'], svg"
           );
           if (del && vis(del)) {
-            SB.uclick(del);
+            if (S.epoch !== cancelEpoch) return; SB.uclick(del);
             await sleep(250);
-            SB.checkAndDismissRemoveBetslipDialog(document.body || document);
+            if (S.epoch !== cancelEpoch) return; SB.checkAndDismissRemoveBetslipDialog(document.body || document);
             acted = true;
           }
         }
@@ -1088,12 +1091,12 @@
 
       if (S.bound) {
         if (S.bound.homeBtn && SB.isBtnActive(S.bound.homeBtn)) {
-          SB.uclick(S.bound.homeBtn);
+          if (S.epoch !== cancelEpoch) return; SB.uclick(S.bound.homeBtn);
           await sleep(200);
           acted = true;
         }
         if (S.bound.awayBtn && SB.isBtnActive(S.bound.awayBtn)) {
-          SB.uclick(S.bound.awayBtn);
+          if (S.epoch !== cancelEpoch) return; SB.uclick(S.bound.awayBtn);
           await sleep(200);
           acted = true;
         }
@@ -1111,17 +1114,19 @@
   };
 
   SB.clearFlow = async function clearFlow(silent) {
+    const cancelEpoch = S.epoch;
     if (typeof SB.cancelPickMode === "function") SB.cancelPickMode();
     await SB.dismissConfirmModal();
     const k = SB.keypadEl();
     if (k && vis(k)) {
       const d = $("[data-key='done'], [data-op='betslip-keyboard-done'], [data-op='done-bottom'], .m-keyboard-done", k);
-      if (d) { SB.uclick(d); await sleep(150); }
+      if (d) { if (S.epoch !== cancelEpoch) return; SB.uclick(d); await sleep(150); }
     }
     await SB.clearAllBetslipSelections();
     if (SB.slipShown()) {
       await SB.collapseBetslipDrawer();
     }
+    if (S.epoch !== cancelEpoch) return;
     S.stage = "idle"; S.team = null; S.confirmOpenSeen = false; S.oddsChangedDuringConfirm = false; S._placed = false;
     if (!silent) log("flow RESET (all selections removed)");
   };

@@ -1,11 +1,14 @@
 #include "Agent/AgentHost.h"
+#include "Agent/AgentNetwork.h"
 
 #include <wrl/client.h>
 #include <wrl/event.h>
 
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 #include "simdjson.h"
@@ -19,6 +22,11 @@ extern void Log(const std::string& msg);
 
 namespace Feather {
 namespace {
+struct NetworkResult {
+    AgentHost::Done done;
+    bool ok;
+    std::string json;
+};
 
 std::wstring Widen(const std::string& s) {
     if (s.empty()) return {};
@@ -111,6 +119,11 @@ int64_t IntArg(simdjson::dom::object& obj, const char* key, int64_t dflt) {
 }
 
 } // namespace
+
+void AgentHost::DeliverNetworkResult(LPARAM payload) {
+    std::unique_ptr<NetworkResult> result(reinterpret_cast<NetworkResult*>(payload));
+    if (result) result->done(result->ok, result->json);
+}
 
 /* ------------------------------------------------------------- registry */
 
@@ -305,6 +318,36 @@ void AgentHost::Call(const std::string& tool, const std::string& argsJson, Done 
 
     if (tool == "panels") {
         done(true, PanelsJson());
+        return;
+    }
+
+    if (tool == "ai_key_status") {
+        const std::string provider = StrArg(args, "provider");
+        done(true, std::string("{\"hasKey\":") + (HasAgentKey(provider) ? "true" : "false") + "}");
+        return;
+    }
+    if (tool == "ai_key_save") {
+        const std::string provider = StrArg(args, "provider");
+        const std::string key = StrArg(args, "key");
+        const bool saved = SaveAgentKey(provider, key);
+        done(saved, saved ? "{\"saved\":true}" : "\"Could not save the API key\"");
+        return;
+    }
+    if (tool == "ai_request") {
+        const std::string provider = StrArg(args, "provider");
+        const std::string model = StrArg(args, "model");
+        const std::string body = StrArg(args, "body");
+        const HWND window = m_dispatchWindow;
+        if (!window || !IsWindow(window)) { done(false, "\"Agent is not ready\""); return; }
+        std::thread([provider, model, body, window, done = std::move(done)]() mutable {
+            auto result = std::make_unique<NetworkResult>();
+            result->done = std::move(done);
+            result->json = AgentProviderRequest(provider, model, body);
+            result->ok = true;
+            NetworkResult* raw = result.release();
+            if (!PostMessageW(window, AgentHost::kNetworkResultMessage, 0,
+                              reinterpret_cast<LPARAM>(raw))) delete raw;
+        }).detach();
         return;
     }
 

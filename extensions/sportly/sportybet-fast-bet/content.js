@@ -434,7 +434,7 @@
   function onKey(e) {
     try { ensureAudioUnlocked(); } catch (_) {}
     const tag = ((e.target && e.target.tagName) || "").toLowerCase();
-    const isInput = tag === "input" || tag === "textarea" || !!(e.target && e.target.isContentEditable);
+    const isInput = tag === "input" || tag === "textarea" || tag === "select" || !!(e.target && e.target.isContentEditable);
     const onBooking = e.target && e.target.tagName === "INPUT" && /booking\s*code/i.test(e.target.placeholder || "");
     if (onBooking) { try { e.target.blur(); neutralizeBookingCode(); } catch (_) {} }
 
@@ -479,6 +479,20 @@
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    // Use the same +/– header control for keyboard expand/minimize. Never
+    // intercept these keys while typing in a page or HUD input.
+    if (k === "+" || k === "=" || k === "NumpadAdd" ||
+        k === "-" || k === "_" || k === "NumpadSubtract") {
+      const h = S.hudEl;
+      if (h && h.style.display !== "none") {
+        const minimize = k === "-" || k === "_" || k === "NumpadSubtract";
+        if (h.classList.contains("collapsed") !== minimize) h.querySelector("#sbfb-min")?.click();
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
 
     if (!window.SportlyAuth || !window.SportlyAuth.isLoggedIn()) {
       if (
@@ -582,7 +596,7 @@
       S.armedHome = true;
       neutralizeBookingCode();
       try {
-        chrome.storage.local.get({ sbfbCfg: null, sbfbPos: null, sbfbSize: null, sbfbMirrorAll: true }, (r) => {
+        chrome.storage.local.get({ sbfbCfg: null, sbfbPos: null, sbfbSize: null, sbfbMin: false, sbfbMirrorAll: true }, (r) => {
           if (r) S.mirrorActions = r.sbfbMirrorAll !== false;
           const mirrorCb0 = S.hudEl && S.hudEl.querySelector("#sbfb-mirror-actions");
           if (mirrorCb0) mirrorCb0.checked = S.mirrorActions === true;
@@ -612,6 +626,17 @@
                 S.hudEl.style.setProperty("bottom", "auto", "important");
               }
             }
+          }
+          if (r && r.sbfbMin && S.hudEl) {
+            const body = S.hudEl.querySelector("#sbfb-body");
+            const button = S.hudEl.querySelector("#sbfb-min");
+            if (body) body.style.display = "none";
+            if (button) {
+              button.textContent = "+";
+              button.title = "Expand HUD (= or +)";
+              button.setAttribute("aria-label", "Expand HUD");
+            }
+            S.hudEl.classList.add("collapsed");
           }
           clampHudToViewport(S.hudEl);
           SB.readDomBalance();

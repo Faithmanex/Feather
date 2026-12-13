@@ -33,6 +33,9 @@ public:
 
     // Root directory, so the host can find lib/page-agent.js to inject.
     void SetRootDir(const std::wstring& dir) { m_root = dir; }
+    void SetDispatchWindow(HWND hwnd) { m_dispatchWindow = hwnd; }
+    static constexpr UINT kNetworkResultMessage = WM_APP + 43;
+    static void DeliverNetworkResult(LPARAM payload);
 
     // Register a WebView2 panel the agent may operate.
     void Attach(int64_t panelId, ICoreWebView2* webView,
@@ -76,6 +79,7 @@ private:
 
     std::map<int64_t, Panel> m_panels;
     std::wstring m_root;
+    HWND m_dispatchWindow{nullptr};
     std::function<std::string(const std::string&, const std::string&)> m_app;
     int64_t m_focus{0};
     bool m_injectWarned{false};

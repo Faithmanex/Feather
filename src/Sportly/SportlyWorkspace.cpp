@@ -296,6 +296,7 @@ SportlyWorkspace::SportlyWorkspace(HWND parent, std::shared_ptr<SqliteStore> sto
 }
 
 SportlyWorkspace::~SportlyWorkspace() {
+    m_pairServer.Stop();
     if (m_hwnd) WTSUnRegisterSessionNotification(m_hwnd);
     KillTimer(m_hwnd, kVpsTimer);
     SavePanelSession();
@@ -334,6 +335,7 @@ bool SportlyWorkspace::Create() {
         Log("SportlyWorkspace: failed to create child window");
         return false;
     }
+    m_agentHost.SetDispatchWindow(m_hwnd);
 
     // Settings (persisted in the same SQLite store as the rest of Feather).
     auto flag = [this](const char* key, bool def) {
@@ -465,6 +467,22 @@ LRESULT CALLBACK SportlyWorkspace::WndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 
 LRESULT SportlyWorkspace::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case AgentHost::kNetworkResultMessage:
+            AgentHost::DeliverNetworkResult(lParam);
+            return 0;
+        case AgentPairServer::kRequestMessage:
+            m_pairServer.DeliverRequest(lParam, [this](const std::string& id,
+                    const std::string& path, const std::string& body) {
+                if (!m_agentWebView) {
+                    m_pairServer.Complete(id, "{\"error\":\"Agent panel unavailable\"}");
+                    return;
+                }
+                const std::string message = "{\"type\":\"agent:pair-request\",\"id\":\"" +
+                    JsonEscape(id) + "\",\"path\":\"" + JsonEscape(path) +
+                    "\",\"body\":\"" + JsonEscape(body) + "\"}";
+                m_agentWebView->PostWebMessageAsJson(Utf8ToWide(message).c_str());
+            });
+            return 0;
         case WM_SIZE:
             Layout();
             return 0;
@@ -510,8 +528,10 @@ LRESULT SportlyWorkspace::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) 
                 for (int64_t id : pending) {
                     SportlyAccount acct;
                     SportlyPanel* panel = FindPanel(id);
-                    if (!panel || !FindAccount(panel->accountId, acct) || acct.phone.empty()) continue;
-                    std::string msg = "{\"cmd\":\"fill_credentials\",\"phone\":\"" + JsonEscape(acct.phone) +
+                    if (!panel || !FindAccount(panel->accountId, acct) || acct.phone.empty() || acct.password.empty()) continue;
+                    std::string msg = std::string("{\"cmd\":\"fill_credentials\",\"manual\":") +
+                                      (panel->manualLoginPending ? "true" : "false") +
+                                      ",\"phone\":\"" + JsonEscape(acct.phone) +
                                       "\",\"password\":\"" + JsonEscape(acct.password) + "\"}";
                     SendToPanel(panel, msg);
                 }
@@ -755,6 +775,9 @@ void SportlyWorkspace::OnAgentControllerReady(ICoreWebView2Controller* controlle
             }).Get(), nullptr);
 
     webView->Navigate(L"https://feather.agent/index.html");
+    if (m_store && m_store->GetConfig("sportly_mv_agent_pair_enabled", "0") == "1") {
+        m_pairServer.Start(m_hwnd);
+    }
     Layout();
 
     // Diagnostics: FEATHER_AGENT_SELFTEST=1 evaluates a read-only snapshot on
@@ -837,7 +860,16 @@ void SportlyWorkspace::HandleAgentMessage(const std::string& json) {
         HandleCommand(std::string(type), json, false);
         return;
     }
-    if (obj["type"].get_string().get(type) != simdjson::SUCCESS || type != "agent") return;
+    if (obj["type"].get_string().get(type) != simdjson::SUCCESS) return;
+    if (type == "agent:pair-result") {
+        std::string_view id, result;
+        if (obj["id"].get_string().get(id) == simdjson::SUCCESS &&
+            obj["result"].get_string().get(result) == simdjson::SUCCESS) {
+            m_pairServer.Complete(std::string(id), std::string(result));
+        }
+        return;
+    }
+    if (type != "agent") return;
 
     std::string id, tool, argsJson;
     std::string_view sv;
@@ -849,7 +881,11 @@ void SportlyWorkspace::HandleAgentMessage(const std::string& json) {
     m_agentHost.Call(tool, argsJson, [this, id](bool ok, const std::string& out) {
         SendAgentResult(id, ok, out);
     });
-    Log("AgentHost: tool " + tool + (argsJson.size() > 120 ? argsJson.substr(0, 120) + "…" : argsJson));
+    if (tool == "ai_key_save" || tool == "ai_request") {
+        Log("AgentHost: tool " + tool);
+    } else {
+        Log("AgentHost: tool " + tool + (argsJson.size() > 120 ? argsJson.substr(0, 120) + "…" : argsJson));
+    }
 }
 
 void SportlyWorkspace::SendAgentResult(const std::string& id, bool ok, const std::string& json) {
@@ -892,6 +928,21 @@ std::string SportlyWorkspace::HandleAgentCommand(const std::string& cmd, const s
         return out;
     };
 
+    if (cmd == "pair_status") {
+        const std::string token = m_pairServer.Token();
+        return "{\"enabled\":" + std::string(m_pairServer.Running() ? "true" : "false") +
+               ",\"port\":8788,\"token\":\"" + JsonEscape(token) + "\"}";
+    }
+    if (cmd == "pair_enable") {
+        bool enabled = false;
+        if (args["enabled"].get_bool().get(enabled) != simdjson::SUCCESS)
+            return "{\"ok\":false,\"error\":\"enabled must be true or false\"}";
+        if (enabled && !m_pairServer.Start(m_hwnd))
+            return "{\"ok\":false,\"error\":\"Could not start local pairing API on port 8788\"}";
+        if (!enabled) m_pairServer.Stop();
+        if (m_store) m_store->SetConfig("sportly_mv_agent_pair_enabled", enabled ? "1" : "0");
+        return "{\"ok\":true,\"enabled\":" + std::string(enabled ? "true" : "false") + "}";
+    }
     if (cmd == "accounts") return BuildAccountsJson();
     if (cmd == "settings") return BuildSettingsJson();
 
@@ -1308,6 +1359,7 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
                 panel->url = targetUrl;
                 panel->title = targetUrl;
                 panel->status = L"loading";
+                panel->manualLoginPending = m_pendingManualLoginAccounts.erase(accountId) > 0;
                 panel->controller = controller;
                 panel->webView = webView;
                 panel->index = static_cast<int>(m_panels.size());
@@ -1537,8 +1589,10 @@ void SportlyWorkspace::OnPanelNavigationCompleted(SportlyPanel* panel) {
     m_agentHost.UpdateMeta(panel->panelId, WideToUtf8(panel->url), WideToUtf8(panel->title));
 
     SportlyAccount acct;
-    if (m_settings.autoLogin && FindAccount(panel->accountId, acct) && !acct.phone.empty() && !acct.password.empty()) {
-        m_pendingLogin.push_back(panel->panelId);
+    if ((panel->manualLoginPending || m_settings.autoLogin) &&
+        FindAccount(panel->accountId, acct) && !acct.phone.empty() && !acct.password.empty()) {
+        if (std::find(m_pendingLogin.begin(), m_pendingLogin.end(), panel->panelId) == m_pendingLogin.end())
+            m_pendingLogin.push_back(panel->panelId);
         SetTimer(m_hwnd, kLoginTimer, 1300, nullptr);
     }
     SendUiState();
@@ -1549,9 +1603,26 @@ void SportlyWorkspace::MaybeAutoLogin(SportlyPanel* panel) {
     SportlyAccount acct;
     if (!FindAccount(panel->accountId, acct)) return;
     if (acct.phone.empty() || acct.password.empty()) return;
-    std::string msg = "{\"cmd\":\"fill_credentials\",\"phone\":\"" + JsonEscape(acct.phone) +
+    std::string msg = std::string("{\"cmd\":\"fill_credentials\",\"manual\":") +
+                      (panel->manualLoginPending ? "true" : "false") +
+                      ",\"phone\":\"" + JsonEscape(acct.phone) +
                       "\",\"password\":\"" + JsonEscape(acct.password) + "\"}";
     SendToPanel(panel, msg);
+}
+
+void SportlyWorkspace::FillLogin(SportlyPanel* panel) {
+    if (!panel) return;
+    SportlyAccount acct;
+    if (!FindAccount(panel->accountId, acct) || acct.phone.empty() || acct.password.empty()) {
+        AddLog(panel->label + L": save login credentials for this account first.");
+        return;
+    }
+    // The bridge opens the site's Login control before filling. If that click
+    // loads another document, NavigationCompleted resends this request once.
+    panel->manualLoginPending = true;
+    m_pendingLogin.erase(std::remove(m_pendingLogin.begin(), m_pendingLogin.end(), panel->panelId),
+                         m_pendingLogin.end());
+    MaybeAutoLogin(panel);
 }
 
 void SportlyWorkspace::ApplyRulesToPanel(SportlyPanel* panel) {
@@ -1708,8 +1779,8 @@ void SportlyWorkspace::ReloadAll() {
 }
 
 void SportlyWorkspace::FillAll() {
-    for (auto& p : m_panels) MaybeAutoLogin(p.get());
-    AddLog(L"Sent login fill to all panels.");
+    for (auto& p : m_panels) FillLogin(p.get());
+    AddLog(L"Opening login for all panels.");
 }
 
 void SportlyWorkspace::BroadcastBet(const std::string& action) {
@@ -1858,13 +1929,23 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         FillAll();
     } else if (cmd == "fill_panel") {
         if (SportlyPanel* p = FindPanel(getInt("panelId", 0))) {
-            MaybeAutoLogin(p);
-            AddLog(L"Login fill sent to " + p->label);
+            FillLogin(p);
+            AddLog(L"Opening login for " + p->label);
         }
     } else if (cmd == "fill_login") {
         int64_t accountId = getInt("accountId", 0);
+        bool found = false;
         for (auto& p : m_panels) {
-            if (p && p->accountId == accountId) MaybeAutoLogin(p.get());
+            if (p && p->accountId == accountId) { FillLogin(p.get()); found = true; }
+        }
+        if (!found) {
+            SportlyAccount acct;
+            if (FindAccount(accountId, acct) && !acct.phone.empty() && !acct.password.empty()) {
+                m_pendingManualLoginAccounts.insert(accountId);
+                OpenAccount(accountId);
+            } else {
+                AddLog(L"Save login credentials for this account first.");
+            }
         }
     } else if (cmd == "fill_slip") {
         if (SportlyPanel* p = FindPanel(getInt("panelId", 0))) {
@@ -2034,6 +2115,9 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
             if (doc["cmd"].get_string().get(cmd) == simdjson::SUCCESS) {
                 doc["ok"].get_bool().get(ok);
                 doc["reason"].get_string().get(reason);
+                bool manual = false;
+                doc["manual"].get_bool().get(manual);
+                if (cmd == "fill_credentials" && manual) panel->manualLoginPending = false;
                 std::wstring text = panel->label + L": " + Utf8ToWide(std::string(cmd)) +
                                     (ok ? L" -> ok" : L" -> failed");
                 if (!reason.empty()) text += L" (" + Utf8ToWide(std::string(reason)) + L")";

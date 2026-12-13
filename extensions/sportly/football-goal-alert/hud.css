@@ -99,6 +99,8 @@
 }
 .fpc-row { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; flex-wrap: wrap; }
 .fpc-row label { color: #9aa0bd; font-size: 11px; white-space: nowrap; }
+.fpc-aux-row { flex-wrap: nowrap; }
+.fpc-aux-row #fpc-auxshow { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #94a3b8; font-size: 11px; }
 #fpc-hud input[type="number"],
 #fpc-hud input[type="text"],
 #fpc-hud input[type="email"],

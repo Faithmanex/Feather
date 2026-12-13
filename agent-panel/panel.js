@@ -5,13 +5,17 @@
 // It differs in two ways: the target is a Feather panel (not a browser tab),
 // and the tool surface includes app commands (open/focus/navigate panels).
 
-import { call, onPanels } from './host.js';
+import { call, onPanels, onPairRequest, sendPairResult } from './host.js';
 import { executeJ } from './exec.js';
 import { observation as buildObservation } from './lib/observe.js';
+import { MODELS, providerTurn, providerStep, providerConnectionTest, resetProviderTask, isSupportedAction, supportedActions } from './provider.js';
 
 const SETTLE_MS = 220;
 
 const DEFAULTS = {
+  mode: 'built-in',
+  provider: 'deepseek',
+  model: MODELS.deepseek,
   backendUrl: 'http://127.0.0.1:8787',
   token: '',
   requireApproval: true,
@@ -59,6 +63,27 @@ function baseUrl() {
 }
 
 async function api(path, { method = 'GET', body, signal } = {}) {
+  if (state.settings.mode === 'built-in') {
+    if (signal?.aborted) throw new DOMException('Stopped', 'AbortError');
+    const abortable = (work) => {
+      if (!signal) return work;
+      return new Promise((resolve, reject) => {
+        const stop = () => reject(new DOMException('Stopped', 'AbortError'));
+        signal.addEventListener('abort', stop, { once: true });
+        work.then(
+          (value) => { signal.removeEventListener('abort', stop); resolve(value); },
+          (err) => { signal.removeEventListener('abort', stop); reject(err); },
+        );
+      });
+    };
+    if (path === '/api/turn' || path === '/api/message') {
+      return abortable(providerTurn(state.settings, body.message, body.observation, path === '/api/message'));
+    }
+    if (path === '/api/step') {
+      return abortable(providerStep(state.settings, body.actionResult, body.observation));
+    }
+    throw new Error('This action needs an external agent backend.');
+  }
   let res;
   try {
     res = await fetch(`${baseUrl()}${path}`, {
@@ -1129,6 +1154,10 @@ function updateBusy() {
 
 function requestStop() {
   state.stop = true;
+  if (state.settings.mode === 'built-in') {
+    resetProviderTask();
+    state.conversationId = null;
+  }
   state.ctrl?.abort();
 }
 
@@ -1138,12 +1167,40 @@ function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem('featherAgent.settings') || '{}');
     state.settings = { ...DEFAULTS, ...saved };
+    if (!saved.mode && (saved.token || saved.backendUrl)) state.settings.mode = 'external';
   } catch {
     state.settings = { ...DEFAULTS };
   }
   $('backendUrl').value = state.settings.backendUrl;
   $('token').value = state.settings.token;
+  $('agentMode').value = state.settings.mode;
+  $('provider').value = state.settings.provider;
+  $('model').value = state.settings.model || MODELS[state.settings.provider];
   $('requireApproval').checked = state.settings.requireApproval;
+  updateModeSettings();
+}
+
+function updateModeSettings() {
+  const external = $('agentMode').value === 'external';
+  $('builtInSettings').classList.toggle('hidden', external);
+  $('externalSettings').classList.toggle('hidden', !external);
+}
+
+async function refreshPairStatus() {
+  const status = await call('pair_status');
+  $('pairToken').value = status.token || '';
+  $('pairToggle').textContent = status.enabled ? 'Disable local pairing' : 'Enable local pairing';
+  $('pairToggle').dataset.enabled = status.enabled ? 'true' : 'false';
+  $('pairStatus').textContent = status.enabled
+    ? 'Listening on this VPS only. Keep Feather running when disconnected.'
+    : 'Local pairing is off.';
+}
+
+async function togglePairing() {
+  const enabled = $('pairToggle').dataset.enabled !== 'true';
+  const result = await call('pair_enable', { enabled });
+  if (!result.ok) throw new Error(result.error || 'Could not change local pairing.');
+  await refreshPairStatus();
 }
 
 /**
@@ -1164,28 +1221,48 @@ async function seedFromConfig() {
     if (!res.ok) return;
     const cfg = await res.json();
     state.settings = { ...state.settings, ...cfg };
+    if (!cfg.mode && cfg.token) state.settings.mode = 'external';
     localStorage.setItem('featherAgent.settings', JSON.stringify(state.settings));
     $('backendUrl').value = state.settings.backendUrl;
     $('token').value = state.settings.token;
+    $('agentMode').value = state.settings.mode;
+    updateModeSettings();
   } catch {
     /* no config file: the settings form is enough */
   }
 }
 
-function saveSettings() {
+async function saveSettings() {
+  const provider = $('provider').value;
+  const key = $('apiKey').value.trim();
+  if (key) {
+    await call('ai_key_save', { provider, key });
+    $('apiKey').value = '';
+  }
   state.settings = {
+    mode: $('agentMode').value,
+    provider,
+    model: $('model').value.trim() || MODELS[provider],
     backendUrl: $('backendUrl').value.trim() || DEFAULTS.backendUrl,
     token: $('token').value.trim(),
     requireApproval: $('requireApproval').checked,
   };
   localStorage.setItem('featherAgent.settings', JSON.stringify(state.settings));
-  $('statusLine').textContent = 'Saved.';
+  $('statusLine').textContent = key ? 'Saved settings and API key.' : 'Saved.';
 }
 
 async function testConnection() {
   const line = $('statusLine');
   line.textContent = 'Checking…';
   try {
+    await saveSettings();
+    if ($('agentMode').value === 'built-in') {
+      const status = await call('ai_key_status', { provider: state.settings.provider });
+      if (!status.hasKey) { line.textContent = 'Add an API key and click Save.'; return; }
+      await providerConnectionTest(state.settings);
+      line.textContent = `${$('provider').selectedOptions[0].text} connected (${state.settings.model}).`;
+      return;
+    }
     const health = await api('/api/health');
     const keyNote = health.hasKey ? '' : ' — no API key on the backend (see server/.env)';
     line.textContent = `${health.provider} / ${health.model}${keyNote}`;
@@ -1206,6 +1283,8 @@ async function openUrl() {
 }
 
 async function newTask() {
+  if (state.settings.mode === 'built-in') resetProviderTask();
+  else
   if (state.conversationId) {
     await fetch(`${baseUrl()}/api/conversation/${state.conversationId}`, {
       method: 'DELETE',
@@ -1213,6 +1292,7 @@ async function newTask() {
     }).catch(() => {});
     state.conversationId = null;
   }
+  state.conversationId = null;
   state.obsByPanel.clear();
   state.versionByPanel.clear();
   addMsg('note', 'New task. The agent no longer has the previous conversation.');
@@ -1233,12 +1313,37 @@ function init() {
     if (state.cursor && !panels.some((p) => p.panelId === state.cursor)) state.cursor = 0;
     renderViews();
   });
+  onPairRequest(async (request) => {
+    try {
+      if (request.path === 'state') {
+        sendPairResult(request.id, { ok: true, observation: await workspaceObservation(), panels: state.panels });
+        return;
+      }
+      if (request.path === 'tools') {
+        sendPairResult(request.id, { ok: true, actions: supportedActions() });
+        return;
+      }
+      if (state.running || state.presetRunning) throw new Error('The Agent is busy in Feather.');
+      const action = JSON.parse(request.body || '{}');
+      if (!isSupportedAction(action.name) || !action.args || typeof action.args !== 'object') {
+        throw new Error('Unsupported action.');
+      }
+      const result = await executeAction(action);
+      sendPairResult(request.id, { ok: true, result });
+    } catch (err) {
+      sendPairResult(request.id, { ok: false, error: err.message || String(err) });
+    }
+  });
 
   $('btnNew').addEventListener('click', () => newTask().catch(() => {}));
   $('btnSettings').addEventListener('click', () => $('settings').classList.toggle('hidden'));
+  $('btnSettings').addEventListener('click', () => refreshPairStatus().catch((err) => ($('pairStatus').textContent = err.message)));
   $('btnCollapse').addEventListener('click', () => call('toggle_agent').catch(() => {}));
-  $('btnSave').addEventListener('click', saveSettings);
+  $('btnSave').addEventListener('click', () => saveSettings().catch((err) => ($('statusLine').textContent = err.message)));
   $('btnTest').addEventListener('click', testConnection);
+  $('agentMode').addEventListener('change', updateModeSettings);
+  $('provider').addEventListener('change', () => { $('model').value = MODELS[$('provider').value]; });
+  $('pairToggle').addEventListener('click', () => togglePairing().catch((err) => ($('pairStatus').textContent = err.message)));
   $('btnOpen').addEventListener('click', () => openUrl().catch((err) => ($('statusLine').textContent = err.message)));
 
   $('input').addEventListener('keydown', (e) => {
