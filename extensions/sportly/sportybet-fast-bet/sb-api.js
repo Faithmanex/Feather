@@ -510,13 +510,16 @@
   };
   SB.prepareApiOrder = async function prepareApiOrder(team, timing) {
     const start = orderNow();
-    let auxReadError = null;
-    const [pick, auxDesc, session] = await Promise.all([
+    const [pick, auxResult, session] = await Promise.all([
       SB.apiSelection(team).finally(() => { timing.selectionMs = Math.round(orderNow() - start); }),
-      SB.savedAuxPick().catch(e => { auxReadError = e; return null; }),
+      SB.savedAuxPick().then(async desc => ({
+        desc,
+        aux: desc ? await SB.apiAuxSelection(desc).catch(() => null) : null
+      }), error => ({ error })),
       SB.apiSession().then(sess => ({ sess }), err => ({ err }))
         .finally(() => { timing.sessionMs = Math.round(orderNow() - start); })
     ]);
+    const { desc: auxDesc, aux, error: auxReadError } = auxResult;
     // A saved aux leg is part of the bet the user asked for. If it cannot be
     // re-quoted, dropping it turns a 2-game multiple into a single at the same
     // price of admission — a different bet, sent silently. Only an explicit
@@ -525,7 +528,6 @@
     if (auxReadError) problem = "aux setting unreadable (" + auxReadError.message + ")";
     let selection = pick;
     if (!problem && auxDesc) {
-      const aux = await SB.apiAuxSelection(auxDesc).catch(() => null);
       if (!aux) problem = "aux pick \"" + auxDesc.marketTitle + " · " + String(auxDesc.label || "").trim() + "\" not offered right now";
       else if (pick && aux.eventId === pick.eventId) problem = "aux pick was taken from the active game — a multiple needs two games";
       else if (pick) selection = [pick, aux];
