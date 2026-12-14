@@ -8,9 +8,10 @@ globalThis.window = {
     addEventListener(_name, fn) { listener = fn; },
     postMessage(request) {
       lastRequest = request;
+      const reply = Array.isArray(providerReply) ? providerReply.shift() : providerReply;
       queueMicrotask(() => listener({ data: {
         type: 'agent:result', id: request.id, ok: true,
-        result: { status: 200, body: JSON.stringify(providerReply) },
+        result: { status: 200, body: JSON.stringify(reply) },
       } }));
     },
   } },
@@ -55,4 +56,17 @@ for (const provider of Object.keys(replies)) {
 
 assert.equal(isSupportedAction('place_bet'), false);
 assert.equal(isSupportedAction('capture_screenshot'), false);
+assert.equal(isSupportedAction('list_live_fixtures'), false);
+assert.equal(isSupportedAction('navigate'), false);
+assert.equal(isSupportedAction('browser_snapshot'), true);
+assert.equal(isSupportedAction('browser_click'), true);
+assert.equal(isSupportedAction('browser_select'), true);
+providerReply = [
+  { choices: [{ message: { content: 'Opening the page.' } }] },
+  { choices: [{ message: { content: '{"text":"Recovered","done":true,"action":null}' } }] },
+];
+const recovered = await providerTurn({ provider: 'deepseek', model: MODELS.deepseek },
+  'Read the page', 'PANEL: 1', false);
+assert.equal(recovered.text, 'Recovered');
+assert.equal(recovered.done, true);
 console.log('Agent provider adapters passed.');

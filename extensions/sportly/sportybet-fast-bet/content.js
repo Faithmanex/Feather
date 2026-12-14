@@ -42,6 +42,19 @@
   }
 
   const normName = (s) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const significantName = (s) => (String(s || "").toLowerCase().match(/[a-z0-9]+/g) || [])
+    .filter((word) => !["al", "fc", "cf", "sc", "club"].includes(word)).join("");
+  const editSimilarity = (a, b) => {
+    if (a.length < 4 || b.length < 4) return 0;
+    let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const next = [i];
+      for (let j = 1; j <= b.length; j++)
+        next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] !== b[j - 1] ? 1 : 0));
+      row = next;
+    }
+    return 1 - row[b.length] / Math.max(a.length, b.length);
+  };
   const teamEq = (a, b) => {
     const na = normName(a), nb = normName(b);
     if (!na || !nb) return false;
@@ -61,7 +74,7 @@
       }
       if (diff <= 1) return true;
     }
-    return false;
+    return editSimilarity(significantName(a), significantName(b)) >= 0.6;
   };
 
   // Reserve a real signal before the first async step, including failed/uncertain orders.

@@ -2,6 +2,8 @@
 
 Copy the full package to the VPS. Keep `feather.exe`, `agent-panel`, and `extensions` together. Sign in to Windows over Remote Desktop and launch `feather.exe` there. Do not sign out or stop the VPS when leaving; close the Remote Desktop connection instead.
 
+The in-app AI uses the bundled `agent-panel/bin/agent-browser.exe` to control website panels. Run `scripts/build.ps1` before packaging; it stages agent-browser automatically. Feather exposes WebView2 CDP on local port 9333 for this connection. Set `FEATHER_CDP_PORT` before launching if that port is occupied.
+
 ## Agent
 
 Open **Agent → Settings** in Feather. For an AI API inside Feather, select DeepSeek, Gemini, ChatGPT / OpenAI, or Claude, paste that provider's API key, and click **Save** then **Test connection**. Keys are stored in the VPS Windows user's Credential Manager. Set the model field to a model available to your API account. Feather must remain running on the VPS for the Agent to work after Remote Desktop disconnects.

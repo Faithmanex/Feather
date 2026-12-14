@@ -38,18 +38,16 @@ constexpr wchar_t kBrowserFlags[] =
     L"--disable-features=CalculateNativeWinOcclusion";
 
 /**
- * Optional CDP port for automated checks. Off unless FEATHER_CDP_PORT is set,
- * so normal runs expose nothing; when set, an external test can drive the agent
- * panel exactly as a user would (type, click Send) instead of guessing at
- * window coordinates.
+ * agent-browser attaches to Feather's WebView2 environment through local CDP.
+ * FEATHER_CDP_PORT can override the default when another app uses that port.
  */
 std::wstring BrowserFlags() {
     std::wstring flags = kBrowserFlags;
     wchar_t port[16]{};
-    if (GetEnvironmentVariableW(L"FEATHER_CDP_PORT", port, 16) > 0 && port[0]) {
-        flags += L" --remote-debugging-port=";
-        flags += port;
-    }
+    if (GetEnvironmentVariableW(L"FEATHER_CDP_PORT", port, 16) == 0 || !port[0])
+        wcscpy_s(port, L"9333");
+    flags += L" --remote-debugging-address=127.0.0.1 --remote-debugging-port=";
+    flags += port;
     return flags;
 }
 

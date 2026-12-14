@@ -10,6 +10,8 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 Set-Location $root
 
+& "$PSScriptRoot\setup-agent-browser.ps1"
+
 . "$PSScriptRoot\setup_build_env.ps1"
 
 $buildDir = Join-Path $root "build"

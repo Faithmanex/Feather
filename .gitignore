@@ -19,6 +19,7 @@
 
 # Local pairing token for the in-app agent (never commit)
 /agent-panel/config.json
+/agent-panel/bin/
 
 # Local screenshots used while verifying the UI
 /agent-*.png

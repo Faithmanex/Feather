@@ -287,14 +287,10 @@ function settingsLine(settings) {
  */
 async function panelText(panelId, full, fresh = false) {
   if (!panelId) throw new Error('No panel is targeted. Pass panelId.');
-  const out = await executeJ('inspect_page', { full }, panelId);
-  if (!out?.snapshot) throw new Error('The page returned no observation.');
-
-  const previous = fresh ? null : state.obsByPanel.get(panelId) || null;
-  const result = buildObservation(out.snapshot, previous);
-  state.obsByPanel.set(panelId, result.state);
-  state.versionByPanel.set(panelId, out.snapshot.version);
-  return result.text;
+  const out = await executeJ('browser_snapshot', {}, panelId);
+  if (!out?.snapshot) throw new Error('agent-browser returned no page snapshot.');
+  const panel = state.panels.find((item) => item.panelId === panelId);
+  return `URL: ${panel?.url || ''}\nTITLE: ${panel?.title || ''}\n${out.snapshot}`;
 }
 
 async function observe(panelId, full = true) {
@@ -401,41 +397,16 @@ async function surveyPanels() {
   const rows = [];
   for (const panel of state.panels) {
     try {
-      const out = await executeJ('inspect_page', { full: false }, panel.panelId);
-      const snap = out.snapshot || {};
-
-      // The HUD's own state rides along. "Is this one already bound?" was
-      // answered by reading each panel's whole text, which is most of the cost
-      // of a session that touches four panels.
-      let bet = {};
-      try {
-        const hud = await executeJ('panel_summary', {}, panel.panelId);
-        if (hud?.hud) {
-          bet = {
-            hud: true,
-            stage: hud.stage,
-            bound: hud.bound || '',
-            marketKey: hud.marketKey || '',
-            stake: hud.stake,
-            win: hud.win,
-            confirmSheet: hud.confirmSheet,
-          };
-        } else {
-          bet = { hud: false };
-        }
-      } catch {
-        /* the HUD is optional; the row is still useful without it */
-      }
+      const out = await executeJ('browser_snapshot', {}, panel.panelId);
 
       rows.push({
         panelId: panel.panelId,
         label: panel.label,
         site: panel.site,
-        url: snap.url,
-        title: snap.title,
-        match: snap.match || '',
-        elements: (snap.elements || []).slice(0, 10).map((e) => `${e.ref} ${e.role} "${e.name}"`),
-        ...bet,
+        url: panel.url,
+        title: panel.title,
+        match: '',
+        elements: (out.snapshot || '').split('\n').slice(0, 10),
       });
     } catch (err) {
       rows.push({ panelId: panel.panelId, label: panel.label, error: err.message });
@@ -447,7 +418,7 @@ async function surveyPanels() {
 /* -------------------------------------------------------------- actions */
 
 async function riskOf(name, args) {
-  if (name === 'navigate' && CONSEQUENTIAL.test(String(args.url || ''))) {
+  if ((name === 'navigate' || name === 'browser_open') && CONSEQUENTIAL.test(String(args.url || ''))) {
     return `Navigate to ${args.url}`;
   }
   if (name === 'type_text' && args.submit) return 'Type and press Enter, which may submit the form.';
@@ -455,12 +426,12 @@ async function riskOf(name, args) {
   // The HUD binds bare keys: 2/5 press Place Bet, 3/6 press Confirm, n/m run the
   // whole sequence. There is no label to inspect, so "press 3" — a confirmed
   // bet — would otherwise pass with no prompt at all.
-  if (name === 'press_key') {
-    const keys = String(args.keys || '').trim().toLowerCase();
+  if (name === 'press_key' || name === 'browser_press') {
+    const keys = String(args.keys || args.key || '').trim().toLowerCase();
     if (/^([2356]|n|m)$/.test(keys)) {
       try {
-        const info = await executeJ('page_info', {}, resolvePanel(args));
-        if (info?.hud) {
+        const info = await executeJ('browser_get', { what: 'count', ref: '[id^="sbfb-"]' }, resolvePanel(args));
+        if (Number(info?.data?.count) > 0) {
           const effect = {
             2: 'press Place Bet',
             5: 'press Place Bet',
@@ -475,6 +446,14 @@ async function riskOf(name, args) {
         /* probing is best effort */
       }
     }
+  }
+
+  if (['browser_click', 'browser_check', 'browser_uncheck', 'browser_select'].includes(name) && args.ref) {
+    try {
+      const probe = await executeJ('browser_get', { what: 'text', ref: args.ref }, resolvePanel(args));
+      const label = String(probe.data?.text || '');
+      if (CONSEQUENTIAL.test(label)) return `Click "${label}"`;
+    } catch { /* stale refs fail when the action runs */ }
   }
 
   // Only labelled element actions can be judged; canvas clicks do not prompt.

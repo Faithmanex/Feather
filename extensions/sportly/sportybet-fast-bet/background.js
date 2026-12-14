@@ -18,7 +18,7 @@ const LIVE_MATCHES = [...SB_MATCHES, "https://*.bet365.com/*", ...BETANO_MATCHES
 // Multi-game tabs: every game opens in its own tab. A signal is delivered ONLY
 // to the tab whose game name matches the signal's fixture. No fallback: if no
 // open tab matches the fixture, the signal is dropped.
-const NAME_STOP = new Set(["vs", "v", "fc", "cf", "afc", "sc", "ac", "club", "the", "and", "limited", "ltd", "inc", "sa", "cd", "ca", "de", "do", "da", "of"]);
+const NAME_STOP = new Set(["vs", "v", "fc", "cf", "afc", "sc", "ac", "club", "the", "and", "limited", "ltd", "inc", "sa", "cd", "ca", "de", "do", "da", "of", "al"]);
 const _norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 const _tokens = (s) => _norm(s).split(" ").filter((t) => t.length > 1 && !NAME_STOP.has(t));
 function _grams(s) {
@@ -34,6 +34,18 @@ function _dice(a, b) {
   for (const g of A) if (B.has(g)) hit++;
   return (2 * hit) / (A.size + B.size);
 }
+function _editSim(a, b) {
+  const A = _norm(a).replace(/ /g, ""), B = _norm(b).replace(/ /g, "");
+  if (!A || !B) return 0;
+  let row = Array.from({ length: B.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= A.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= B.length; j++)
+      next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (A[i - 1] !== B[j - 1] ? 1 : 0));
+    row = next;
+  }
+  return 1 - row[B.length] / Math.max(A.length, B.length);
+}
 // Name similarity that tolerates different spellings/suffixes of the same club
 // but still separates completely different fixtures.
 function _tokenSim(a, b) {
@@ -42,8 +54,8 @@ function _tokenSim(a, b) {
   if (A === B) return 1;
   if (A.length >= 4 && B.length >= 4 && (A.startsWith(B) || B.startsWith(A))) return 0.9;
   // Only a genuinely similar spelling counts; unrelated names must score 0.
-  const d = A.length >= 4 && B.length >= 4 ? _dice(A, B) : 0;
-  return d >= 0.55 ? d : 0;
+  const d = A.length >= 4 && B.length >= 4 ? Math.max(_dice(A, B), _editSim(A, B)) : 0;
+  return d >= 0.6 ? d : 0;
 }
 function _teamSim(a, b) {
   const A = _tokens(a), B = _tokens(b);

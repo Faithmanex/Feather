@@ -11,6 +11,50 @@ import { call } from './host.js';
 
 const q = (value) => JSON.stringify(value);
 
+const BROWSER = {
+  browser_open: (a) => ['open', String(a.url || '')],
+  browser_snapshot: () => ['snapshot', '-c'],
+  browser_click: (a) => ['click', String(a.ref || '')],
+  browser_hover: (a) => ['hover', String(a.ref || '')],
+  browser_focus: (a) => ['focus', String(a.ref || '')],
+  browser_check: (a) => ['check', String(a.ref || '')],
+  browser_uncheck: (a) => ['uncheck', String(a.ref || '')],
+  browser_select: (a) => ['select', String(a.ref || ''), String(a.value || '')],
+  browser_drag: (a) => ['drag', String(a.from || ''), String(a.to || '')],
+  browser_fill: (a) => ['fill', String(a.ref || ''), String(a.text ?? '')],
+  browser_press: (a) => ['press', String(a.key || '')],
+  browser_scroll: (a) => ['scroll', String(a.direction || 'down'), String(a.pixels || 600)],
+  browser_wait: (a) => ['wait', String(a.target || 500)],
+  browser_back: () => ['back'],
+  browser_forward: () => ['forward'],
+  browser_reload: () => ['reload'],
+  browser_get: (a) => ['get', String(a.what || 'text'), ...(a.ref ? [String(a.ref)] : []), ...(a.attribute ? [String(a.attribute)] : [])],
+};
+
+export const BROWSER_TOOLS = new Set(Object.keys(BROWSER));
+
+async function browserAction(name, args, panelId) {
+  if (name === 'browser_fill') {
+    for (const attribute of ['type', 'name', 'autocomplete', 'placeholder']) {
+      const info = await browserAction('browser_get', { what: 'attr', ref: args.ref, attribute }, panelId);
+      if (/(password|passphrase|card|cvv|cvc|pin|otp|secret|account.?number)/i.test(String(info.data?.value || '')))
+        throw new Error('This is a password or payment field. The user must fill it.');
+    }
+  }
+  const command = BROWSER[name](args);
+  if (!command[0] || command.some((v) => v.length > 8192) ||
+      (['browser_click', 'browser_hover', 'browser_focus', 'browser_check', 'browser_uncheck', 'browser_fill', 'browser_select'].includes(name) && !args.ref))
+    throw new Error(`Invalid ${name} argument.`);
+  const wire = await call('agent_browser', { panelId, command });
+  let result;
+  try { result = JSON.parse(wire.output || '{}'); }
+  catch { throw new Error(`agent-browser returned invalid JSON: ${String(wire.output || '').slice(0, 300)}`); }
+  if (!result.success) throw new Error(result.error?.message || result.error || 'agent-browser action failed.');
+  return name === 'browser_snapshot'
+    ? { ok: true, snapshot: result.data?.snapshot || '' }
+    : { ok: true, data: result.data || {}, via: 'agent-browser' };
+}
+
 /**
  * Evaluate an expression in the panel's main world and return its value.
  * Runtime.evaluate with awaitPromise is what makes `__bp.rectOf(...)` (a
@@ -449,6 +493,11 @@ const PAGE = {
  * navigate, focus_panel, ...) go straight to the host, which owns them.
  */
 export async function executeJ(name, args = {}, panelId = 0) {
+  if (BROWSER[name]) {
+    const target = Number(args.panelId) || panelId;
+    if (!target) throw new Error('Pass panelId for the browser action.');
+    return browserAction(name, args, target);
+  }
   if (PAGE[name]) {
     // A page tool may target any panel, not only the one on screen. That is
     // what lets one agent work several views in a task.
