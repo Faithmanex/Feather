@@ -455,6 +455,14 @@
     if (!sess || !sess.key || !sess.transId) {
       return { ok: false, reason: "session key/transId unavailable" };
     }
+    if (Array.isArray(pick)) {
+      const combinedOdds = pick.reduce((product, leg) => product * Number(leg.odds), 1);
+      if (!(Number.isFinite(combinedOdds) && combinedOdds > 1) ||
+          !(Number.isFinite(S.cfg.targetProfit) && S.cfg.targetProfit > 0) ||
+          stake * (combinedOdds - 1) > S.cfg.targetProfit) {
+        return { ok: false, reason: "multiple profit exceeds cap" };
+      }
+    }
     const body = await SB.apiEncrypt(sess.key, JSON.stringify(SB.orderTicket(team, pick, stake)));
     // A transaction session is consumed once, including ambiguous network failures.
     if (S._apiSess === sess) S._apiSess = null;
@@ -586,9 +594,12 @@
         }
         const mainPick = Array.isArray(pick) ? pick[0] : pick;
         const odds = Array.isArray(pick) ? pick.reduce((n, p) => n * Number(p.odds), 1) : parseFloat(pick.odds);
-        // Keep the stake the active game would have used on its own.
-        const stakeOdds = parseFloat(mainPick.odds);
-        const stake = rebet ? SB.rebetStake(stakeOdds, S.balanceKnown ? S.balance : 0) : calcStake(stakeOdds);
+        const stakeOdds = odds;
+        let stake = rebet ? SB.rebetStake(stakeOdds, S.balanceKnown ? S.balance : 0) : calcStake(stakeOdds);
+        if (Array.isArray(pick)) {
+          stake = Math.min(stake || 0, Math.floor(S.cfg.targetProfit / (odds - 1)));
+          if (stake < (S.cfg.minStake > 0 ? S.cfg.minStake : 1)) stake = 0;
+        }
         if (!stake) { log("API: stake n/a at odds " + odds); toast("Order not sent — stake unavailable", "warning"); return false; }
         if (S.balanceKnown && S.balance > 0 && S.balance < stake) {
           log("API: balance NGN" + S.balance.toFixed(2) + " < stake NGN" + stake + " - not sending");
@@ -738,7 +749,11 @@
       reportApiFollower("FAILED", { placed: false, error: "invalid master stake" });
       return false;
     }
-    const stake = calcStake(odds, masterStake);
+    let stake = calcStake(odds, masterStake);
+    if (Array.isArray(pick)) {
+      stake = Math.min(stake || 0, Math.floor(S.cfg.targetProfit / (odds - 1)));
+      if (stake < (S.cfg.minStake > 0 ? S.cfg.minStake : 1)) stake = 0;
+    }
     if (!(stake > 0)) {
       log("API: stake calculation produced no value for mirrored order - not sending");
       reportApiFollower("FAILED", { placed: false, error: "stake calculation produced no value" });

@@ -1727,12 +1727,16 @@ void SportlyWorkspace::FillLogin(SportlyPanel* panel) {
         AddLog(panel->label + L": save login credentials for this account first.");
         return;
     }
-    // The bridge opens the site's Login control before filling. If that click
-    // loads another document, NavigationCompleted resends this request once.
     panel->manualLoginPending = true;
     m_pendingLogin.erase(std::remove(m_pendingLogin.begin(), m_pendingLogin.end(), panel->panelId),
                          m_pendingLogin.end());
-    MaybeAutoLogin(panel);
+    // Start on the site's mobile entry page so Login is reachable from any panel page.
+    if (panel->webView) {
+        const bool football = acct.site == L"football";
+        panel->webView->Navigate(football ? L"https://www.football.com/ng/m/" :
+                                           L"https://www.sportybet.com/ng/m/");
+    }
+
 }
 
 void SportlyWorkspace::ApplyRulesToPanel(SportlyPanel* panel) {

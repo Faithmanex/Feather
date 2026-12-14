@@ -159,7 +159,7 @@ constexpr wchar_t kSportlyBridgePart1[] = LR"JS((function () {
   }
   function fillCredentials(phone, password) {
     var phoneEl = findInput(/tel|phone|mobile|username|account|login/);
-    var passEl = findInput(/password|pass/) || document.querySelector("input[type='password']");)JS";
+    var passEl = findInput(/password|pass/);)JS";
 constexpr wchar_t kSportlyBridgePart2[] = LR"JS(
     if (!phoneEl || !passEl) return { ok: false, reason: "login fields not found" };
     setVal(phoneEl, phone);
@@ -174,7 +174,7 @@ constexpr wchar_t kSportlyBridgePart2[] = LR"JS(
   function openSiteLogin() {
     // The two supported sites use different login controls. Click the site's
     // own visible Login/Sign In control, never the extension's subscription UI.
-    var controls = document.querySelectorAll("a,button,[role='button']");
+    var controls = document.querySelectorAll("a,button,[role='button'],[data-op*='login'],[class*='login'],[class*='Login'],span,div");
     for (var i = 0; i < controls.length; i++) {
       var el = controls[i];
       if (!visible(el) || el.closest("#sbfb-hud,#sbfb-auth-modal,#fpc-hud,#fpc-auth-modal")) continue;
@@ -350,7 +350,7 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
             var retry = fillCredentials(pendingCreds.phone, pendingCreds.password);
             if (retry.ok) { pendingCreds = null; clearInterval(t); reply(retry); return; }
             if (!opened) opened = openSiteLogin();
-            if (tries > 20) { pendingCreds = null; clearInterval(t); reply(retry); }
+            if (tries > 60) { pendingCreds = null; clearInterval(t); reply(retry); }
           }, 500);
         } else { pendingCreds = null; reply(fr); }
         break;

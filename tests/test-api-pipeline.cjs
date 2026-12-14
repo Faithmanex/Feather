@@ -8,7 +8,7 @@ const DIR = path.join(ROOT, process.env.SPORTLY_TEST_BUILT === '1' ? 'dist/sport
 function deferred() { let resolve; const promise = new Promise(r => resolve = r); return {promise,resolve}; }
 function harness(fetch) {
   const events = [], logs = [], broadcasts = [];
-  const S = {cfg:{apiDirect:true},_apiKeyB64:Buffer.alloc(16,1).toString('base64'),balanceKnown:true,balance:100};
+  const S = {cfg:{apiDirect:true,targetProfit:7000},_apiKeyB64:Buffer.alloc(16,1).toString('base64'),balanceKnown:true,balance:100};
   const SB = {S,freshBound:()=>!S._offscreen,bindMarket(){},isSameOption:()=>false,cardTitle:()=>"1st Goal",marketKeyOf:()=>"8",btnLabel:()=>"Away",btnOdds:()=>4.3,titleMatches:(a,b)=>a===b,extractGoalNumber:x=>{const m=String(x||'').match(/(\d+)/);return m?Number(m[1]):null;},extractLineNumber:()=>null,log:x=>logs.push(x),flashAlert(){},calcStake:()=>12};
   const c = {console,queueMicrotask,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,performance,fetch,
     atob:x=>Buffer.from(x,'base64').toString('binary'),btoa:x=>Buffer.from(x,'binary').toString('base64'),
@@ -185,9 +185,18 @@ function harness(fetch) {
   auxQuote.resolve(otherPick);
   assert.equal(await combinedOrder, true);
   assert.equal(sentPick.length,2,'one order transmits both selections');
-  assert.equal(sentStake,12,'aux odds do not change the active game stake');
+  assert.equal(sentStake,12,'stake stays within combined profit cap');
   assert(auxToasts.some(t=>t.message.includes('Sending 2-game') && t.kind==='info'));
   assert(auxToasts.some(t=>t.message.includes('2-game order placed') && t.kind==='success'));
+  aux.S.cfg.targetProfit = 50;
+  aux.SB.rebetStake = () => 12;
+  assert.equal(await aux.SB.apiOrder('home', {rebet:true}), true);
+  const combinedOdds = sentPick.reduce((product, leg) => product * Number(leg.odds), 1);
+  assert(sentStake * (combinedOdds - 1) <= 50, 'combined net profit respects the cap');
+  aux.S.cfg.minStake = 100;
+  assert.equal(await aux.SB.apiOrder('home', {rebet:true}), false, 'minimum stake cannot override profit cap');
+  aux.S.cfg.minStake = 0;
+  aux.S.cfg.targetProfit = 7000;
   aux.SB.apiAuxSelection=async()=>null;
   sentPick=null;
   aux.SB.rebetStake=()=>12;
