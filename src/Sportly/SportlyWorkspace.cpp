@@ -41,13 +41,19 @@ constexpr wchar_t kBrowserFlags[] =
  * agent-browser attaches to Feather's WebView2 environment through local CDP.
  * FEATHER_CDP_PORT can override the default when another app uses that port.
  */
-std::wstring BrowserFlags() {
+std::wstring BrowserFlags(const std::wstring& proxyUrl = {}) {
     std::wstring flags = kBrowserFlags;
     wchar_t port[16]{};
     if (GetEnvironmentVariableW(L"FEATHER_CDP_PORT", port, 16) == 0 || !port[0])
         wcscpy_s(port, L"9333");
     flags += L" --remote-debugging-address=127.0.0.1 --remote-debugging-port=";
     flags += port;
+    if (!proxyUrl.empty()) {
+        flags += L" --proxy-server=" + proxyUrl;
+        // Keep agent-panel's local backend and Feather's virtual host off the
+        // proxy, so the AI dock still talks to this machine.
+        flags += L" --proxy-bypass-list=127.0.0.1;localhost;feather.agent";
+    }
     return flags;
 }
 
@@ -181,6 +187,60 @@ std::wstring NormalizeUrl(const std::wstring& raw) {
 
 std::wstring AccountUrl(const SportlyAccount& account) {
     return account.startUrl.empty() ? SiteUrl(account.site) : NormalizeUrl(account.startUrl);
+}
+
+// Chromium's --proxy-server accepts scheme://host:port (or bare host:port),
+// but not credentials embedded in the URL and not arbitrary text. Empty is
+// valid and clears the proxy.
+bool NormalizeProxy(const std::string& raw, std::string& out) {
+    size_t a = 0, b = raw.size();
+    while (a < b && isspace(static_cast<unsigned char>(raw[a]))) ++a;
+    while (b > a && isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
+    std::string v = raw.substr(a, b - a);
+    if (v.empty()) { out.clear(); return true; }
+    for (unsigned char c : v) {
+        if (c <= 0x20 || c == 0x7f || c == '@' || c == '"' || c == '\\' || c == '\'') return false;
+    }
+    std::string scheme = "http";
+    std::string rest = v;
+    auto sep = v.find("://");
+    if (sep != std::string::npos) {
+        scheme = v.substr(0, sep);
+        for (char& c : scheme) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        rest = v.substr(sep + 3);
+    }
+    if (scheme != "http" && scheme != "https" && scheme != "socks4" && scheme != "socks5") return false;
+    if (rest.empty() || rest.find_first_of("/?#") != std::string::npos) return false;
+    auto colon = rest.rfind(':');
+    if (colon == std::string::npos || colon == 0 || colon + 1 >= rest.size()) return false;
+    const std::string host = rest.substr(0, colon);
+    const std::string port = rest.substr(colon + 1);
+    if (host.empty() || port.size() > 5) return false;
+    long portNumber = 0;
+    for (char c : port) {
+        if (c < '0' || c > '9') return false;
+        portNumber = portNumber * 10 + (c - '0');
+    }
+    if (portNumber < 1 || portNumber > 65535) return false;
+    out = scheme + "://" + rest;
+    return true;
+}
+
+// Any Betano / Betanosports licensed locale is the same Kaizen platform and
+// should relay live clock/goal signals to SportyBet panels.
+bool IsBetanoHost(const std::wstring& host) {
+    static const wchar_t* kDomains[] = {
+        L"betano.ng", L"betano.com", L"betano.com.gh", L"betano.co.uk", L"betano.mx",
+        L"betano.ca", L"betano.pt", L"betano.de", L"betano.co", L"betano.pe",
+        L"betano.cz", L"betano.dk", L"betano.bg", L"betano.bet.br", L"betano.bet.ar",
+        L"betano.bet", L"betano.be", L"betano.ro", L"betano.gr", L"betano.it",
+        L"betano.cl", L"betano.ec", L"betanosports.be", L"betanosports.com",
+    };
+    for (const wchar_t* domain : kDomains) {
+        const std::wstring d(domain);
+        if (host == d || (host.size() > d.size() && host.ends_with(L"." + d))) return true;
+    }
+    return false;
 }
 
 bool RectEmpty(const RECT& r) { return r.right <= r.left || r.bottom <= r.top; }
@@ -346,6 +406,20 @@ bool SportlyWorkspace::Create() {
         try { return std::stod(v); } catch (...) { return def; }
     };
     m_settings.syncScroll = flag("sync_scroll", false);
+    if (m_store) {
+        std::string savedProxy = m_store->GetConfig("sportly_mv_proxy", "");
+        std::string cleanProxy;
+        if (!savedProxy.empty() && NormalizeProxy(savedProxy, cleanProxy))
+            m_settings.proxyUrl = Utf8ToWide(cleanProxy);
+    }
+    if (m_settings.proxyUrl.empty()) {
+        wchar_t envProxy[512]{};
+        if (GetEnvironmentVariableW(L"FEATHER_PROXY", envProxy, 512) > 0) {
+            std::string cleanProxy;
+            if (NormalizeProxy(WideToUtf8(envProxy), cleanProxy) && !cleanProxy.empty())
+                m_settings.proxyUrl = Utf8ToWide(cleanProxy);
+        }
+    }
     m_settings.directBet = flag("direct_bet", true);
     m_settings.autoLogin = flag("auto_login", true);
     m_settings.loadEngineExtension = flag("engine_ext", true);
@@ -554,8 +628,9 @@ void SportlyWorkspace::EnsureEnvironment() {
 
     auto options = Make<CoreWebView2EnvironmentOptions>();
     options->put_AreBrowserExtensionsEnabled(TRUE);
-    const std::wstring browserFlags = BrowserFlags();
+    const std::wstring browserFlags = BrowserFlags(m_settings.proxyUrl);
     options->put_AdditionalBrowserArguments(browserFlags.c_str());
+    if (!m_settings.proxyUrl.empty()) Log("SportlyWorkspace: WebView2 proxy enabled");
 
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, panelsPath.c_str(), options.Get(),
@@ -966,12 +1041,18 @@ std::string SportlyWorkspace::HandleAgentCommand(const std::string& cmd, const s
             return "{\"ok\":false,\"error\":\"open_panel needs a positive accountId or an http(s) url\"}";
         }
         // Ad-hoc panel: a negative id keeps its profile separate from every
-        // account, and an unknown site keeps the betting extension off it.
+        // account. Known betting hosts still get the right site tag so the
+        // HUD/watcher extension is installed; unknown sites keep it off.
         SportlyAccount adhoc;
         adhoc.id = m_nextAdhocPanel--;
         const std::string labelArg = strArg("label");
         adhoc.label = Utf8ToWide(labelArg.empty() ? url : labelArg);
-        adhoc.site = L"adhoc";
+        std::string lowerUrl = url;
+        for (char& c : lowerUrl) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        if (lowerUrl.find("sportybet.com") != std::string::npos) adhoc.site = L"sportybet";
+        else if (lowerUrl.find("betano.") != std::string::npos || lowerUrl.find("betanosports.") != std::string::npos) adhoc.site = L"betano";
+        else if (lowerUrl.find("football.com") != std::string::npos) adhoc.site = L"football";
+        else adhoc.site = L"adhoc";
         adhoc.startUrl = Utf8ToWide(url);
         CreatePanel(adhoc, adhoc.startUrl);
         return "{\"ok\":true,\"mode\":\"ad-hoc\"}";
@@ -2127,6 +2208,20 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         else if (k == "profitCap") { m_settings.profitCap = getNum("value", 0); any = true; }
         else if (k == "rebetEnabled") { m_settings.rebetEnabled = getBool("value", false); any = true; }
         else if (k == "resetIntervalMs") { m_settings.resetIntervalMs = static_cast<int>(getNum("value", 400)); any = true; }
+        else if (k == "proxyUrl" || k == "proxy") {
+            std::string cleanProxy;
+            if (!NormalizeProxy(WideToUtf8(getStr("value", L"")), cleanProxy)) {
+                AddLog(L"Proxy URL must be scheme://host:port (for example socks5://1.2.3.4:1080), without user/password.");
+                return;
+            }
+            m_settings.proxyUrl = Utf8ToWide(cleanProxy);
+            if (m_store) m_store->SetConfig("sportly_mv_proxy", cleanProxy);
+            AddLog(cleanProxy.empty()
+                       ? L"Proxy cleared. Restart Feather to apply."
+                       : L"Proxy saved. Restart Feather to apply.");
+            SendUiState();
+            return;
+        }
         if (!any) return;
 
         if (m_store) {
@@ -2174,7 +2269,18 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
                 return host == domain || (host.size() > domain.size() &&
                     host.ends_with(L"." + domain));
             };
-            if (!siteHost(panel, L"betano.ng") && !siteHost(panel, L"betano.com")) return;
+            bool betanoPanel = false;
+            if (panel->webView) {
+                wil::unique_cotaskmem_string source;
+                if (SUCCEEDED(panel->webView->get_Source(&source)) && source) {
+                    std::wstring url(source.get());
+                    if (url.rfind(L"https://", 0) == 0) {
+                        auto end = url.find_first_of(L"/:?#", 8);
+                        betanoPanel = IsBetanoHost(url.substr(8, end == std::wstring::npos ? end : end - 8));
+                    }
+                }
+            }
+            if (!betanoPanel) return;
             simdjson::ondemand::object payload;
             if (doc["payload"].get_object().get(payload) != simdjson::SUCCESS) return;
             std::string_view signal;
@@ -2437,6 +2543,7 @@ std::string SportlyWorkspace::BuildSettingsJson() {
     std::ostringstream ss;
     ss << std::fixed << std::setprecision(2);
     ss << "{\"syncScroll\":" << (m_settings.syncScroll ? "true" : "false")
+       << ",\"proxyUrl\":\"" << JsonEscape(WideToUtf8(m_settings.proxyUrl)) << "\""
        << ",\"directBet\":" << (m_settings.directBet ? "true" : "false")
        << ",\"autoLogin\":" << (m_settings.autoLogin ? "true" : "false")
        << ",\"loadEngineExtension\":" << (m_settings.loadEngineExtension ? "true" : "false")

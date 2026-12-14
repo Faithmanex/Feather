@@ -9,6 +9,7 @@ import { call, onPanels, onPairRequest, sendPairResult } from './host.js';
 import { executeJ } from './exec.js';
 import { observation as buildObservation } from './lib/observe.js';
 import { MODELS, providerTurn, providerStep, providerConnectionTest, resetProviderTask, isSupportedAction, supportedActions } from './provider.js';
+import { BUNDLED_SKILLS, loadSkill, loadSkillFile } from './skills.js';
 
 const SETTLE_MS = 220;
 
@@ -272,7 +273,8 @@ function settingsLine(settings) {
   return (
     `SETTINGS: sync_scroll=${on(settings.syncScroll)} auto_login=${on(settings.autoLogin)} ` +
     `auto_rebet=${on(settings.autoRebet)} direct_bet=${on(settings.directBet)} ` +
-    `min_stake=${settings.minStake} max_stake=${settings.maxStake}`
+    `min_stake=${settings.minStake} max_stake=${settings.maxStake} ` +
+    `proxy=${settings.proxyUrl ? 'configured' : 'off'}`
   );
 }
 
@@ -329,6 +331,9 @@ async function workspaceObservation() {
     `PANELS: ${state.panels
       .map((p) => `${p.panelId} "${p.label}" ${p.site}${p.focused ? ' (focused)' : ''}`)
       .join(' | ')}`,
+    state.settings.mode === 'built-in'
+      ? ''
+      : `SKILL: call use_skill {"name":"${BUNDLED_SKILLS[0]?.name || 'feather'}"} once before acting — bundled playbook for exact tool arguments, known site URLs, and blockers.`,
   ].filter(Boolean);
 
   for (const panel of state.panels) {
@@ -496,16 +501,28 @@ async function executeAction(action) {
   // Remember where the work is happening, for the observation that follows.
   if (requested) state.cursor = requested;
 
-  // Skills live on the server; load the body or a reference on demand.
+  // Bundled skills live beside the panel and work in both modes. An external
+  // backend may also host its own skills; fall back to it only when the local
+  // bundle does not know the requested name.
   if (name === 'use_skill' || name === 'read_skill') {
     const card = addToolCard(name, args);
     try {
-      const out = await api('/api/skill', {
-        method: 'POST',
-        body: { name: args.name, file: name === 'read_skill' ? args.file || '' : '' },
-      });
-      card.done(name === 'use_skill' ? 'loaded' : out.file);
-      return { ok: true, ...out };
+      let out;
+      try {
+        out = name === 'use_skill'
+          ? await loadSkill(args.name)
+          : await loadSkillFile(args.name, args.file || '');
+        card.done(name === 'use_skill' ? 'loaded' : out.file);
+        return { ok: true, ...out };
+      } catch (localErr) {
+        if (state.settings.mode === 'built-in') throw localErr;
+        const remote = await api('/api/skill', {
+          method: 'POST',
+          body: { name: args.name, file: name === 'read_skill' ? args.file || '' : '' },
+        });
+        card.done(name === 'use_skill' ? 'loaded' : remote.file);
+        return { ok: true, ...remote };
+      }
     } catch (err) {
       card.fail(err.message);
       return { ok: false, error: err.message };

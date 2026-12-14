@@ -317,7 +317,27 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
             <option value="football">Football.com</option>
             <option value="betano">Betano</option>
           </select>
-          <input id="acctUrl" type="hidden" value="https://www.sportybet.com/m">
+          <input id="acctUrl" type="text" class="full" list="betanoLocations" spellcheck="false" placeholder="Betano location URL" aria-label="Start URL" value="https://www.sportybet.com/m">
+          <datalist id="betanoLocations">
+            <option value="https://www.betano.ng/"></option>
+            <option value="https://www.betano.com.gh/"></option>
+            <option value="https://www.betano.co.uk/"></option>
+            <option value="https://www.betano.mx/"></option>
+            <option value="https://www.betano.ca/"></option>
+            <option value="https://www.betano.pt/"></option>
+            <option value="https://www.betano.de/"></option>
+            <option value="https://www.betano.co/"></option>
+            <option value="https://www.betano.pe/"></option>
+            <option value="https://www.betano.cz/"></option>
+            <option value="https://www.betano.dk/"></option>
+            <option value="https://www.betano.bg/"></option>
+            <option value="https://www.betano.bet.ar/"></option>
+            <option value="https://www.betano.bet.br/"></option>
+            <option value="https://ro.betano.com/"></option>
+            <option value="https://ec.betano.com/"></option>
+            <option value="https://www.betanosports.com/"></option>
+            <option value="https://www.betanosports.be/"></option>
+          </datalist>
           <div class="actions">
             <button id="acctCancel" class="ghost" title="Clear the account form">Clear</button>
             <button id="acctSave" class="green" title="Save this account">Save account</button>
@@ -327,6 +347,19 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
       </details>
     </section>
 
+    <details class="card fold" id="proxyCard">
+      <summary>Proxy</summary>
+      <div class="body">
+        <div id="proxyStatus" class="status">No proxy configured. Pages connect directly.</div>
+        <div class="acctForm">
+          <input id="proxyUrl" class="full" type="text" spellcheck="false" placeholder="socks5://host:port or http://host:port" aria-label="Proxy URL">
+          <div class="actions">
+            <button id="proxySave" class="green" title="Save proxy (applies after restarting Feather)">Save proxy</button>
+          </div>
+        </div>
+        <div class="hint">Applies to all panels after restarting Feather. No username/password in the URL.</div>
+      </div>
+    </details>
     <details class="card fold">
       <summary>Activity log</summary>
       <div class="body"><div class="log" id="log" aria-live="polite"></div></div>
@@ -516,6 +549,12 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       agentBtn.setAttribute("aria-pressed", String(!!state.agentVisible));
       agentBtn.innerHTML = state.agentVisible ? "Agent &#9666;" : "Agent &#9656;";
     }
+    if ($("proxyUrl")) {
+      if (document.activeElement !== $("proxyUrl")) $("proxyUrl").value = s.proxyUrl || "";
+      $("proxyStatus").textContent = s.proxyUrl
+        ? "Saved proxy: " + s.proxyUrl + " — restart Feather to apply."
+        : "No proxy configured. Pages connect directly.";
+    }
     const log = (state.log || []).slice(-60).reverse();
     const logKey = log.join("\n");
     if (logKey !== renderKeys.log) {
@@ -685,11 +724,15 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       if ($("acctLabel").value.trim()) return;
       $("acctPhone").dataset.auto = "1";
     });
+    if ($("proxySave")) {
+      $("proxySave").onclick = () => post({cmd:"set_setting", key:"proxyUrl", value:$("proxyUrl").value.trim()});
+    }
   };
   function updateAccountFields() {
     const betano = $("acctSite").value === "betano";
     $("acctPhone").style.display = betano ? "none" : "";
     $("acctPass").style.display = betano ? "none" : "";
+    $("acctUrl").style.display = betano ? "" : "none";
     $("acctLabel").placeholder = betano ? "Betano" : "Label (e.g. Main account)";
   }
   const clearForm = () => {

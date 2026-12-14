@@ -1,4 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const skillText = readFileSync(
+  fileURLToPath(new URL('../agent-panel/skills/feather/SKILL.md', import.meta.url)),
+  'utf8',
+);
+globalThis.fetch = async (url) => {
+  assert.match(String(url), /agent-panel\/skills\/feather\/SKILL\.md$/);
+  return { ok: true, text: async () => skillText };
+};
 
 let listener;
 let lastRequest;
@@ -42,6 +53,14 @@ for (const provider of Object.keys(replies)) {
     provider === 'gemini' ? body.contents[0].parts[0].text.includes('Open example.com') :
     provider === 'claude' ? body.messages[0].content.includes('Open example.com') :
       body.messages[1].content.includes('Open example.com'), true);
+  const system = provider === 'openai' ? body.instructions
+    : provider === 'gemini' ? body.systemInstruction.parts[0].text
+    : provider === 'claude' ? body.system
+    : body.messages[0].content;
+  assert.match(system, /PLATFORM SKILL — feather/);
+  assert.match(system, /https:\/\/www\.betano\.ng\//);
+  assert.match(system, /set_zoom.*factor/s);
+  assert.match(system, /Proxy support/);
 
   providerReply = provider === 'openai'
     ? { output: [{ type: 'message', content: [{ type: 'output_text', text: '{"text":"Done.","done":true,"action":null}' }] }] }
@@ -61,6 +80,9 @@ assert.equal(isSupportedAction('navigate'), false);
 assert.equal(isSupportedAction('browser_snapshot'), true);
 assert.equal(isSupportedAction('browser_click'), true);
 assert.equal(isSupportedAction('browser_select'), true);
+assert.equal(isSupportedAction('use_skill'), true);
+assert.equal(isSupportedAction('read_skill'), true);
+assert.equal(isSupportedAction('set_setting'), true);
 providerReply = [
   { choices: [{ message: { content: 'Opening the page.' } }] },
   { choices: [{ message: { content: '{"text":"Recovered","done":true,"action":null}' } }] },

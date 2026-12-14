@@ -68,6 +68,9 @@ struct SportlyPanel {
 
 struct SportlySettings {
     bool syncScroll{false};
+    // Optional Chromium HTTP/SOCKS proxy (scheme://host:port). Read at startup
+    // when the WebView2 environment is created, so changes apply on restart.
+    std::wstring proxyUrl;
     bool directBet{true};
     bool autoLogin{true};
     bool loadEngineExtension{true};

@@ -16,6 +16,8 @@ For an agent running **on the same VPS**, click **Enable local pairing**. Copy t
 
 The pairing switch and token remain on this Windows account after an app restart. Disable local pairing in Settings to stop the listener. Keep the token private; anyone with it on the VPS can request Agent actions.
 
+The in-app agent ships with a bundled platform playbook at `agent-panel/skills/feather/SKILL.md` (exact tool arguments, known SportyBet/Betano URLs, no-proxy blocker rules). Built-in AI mode injects it into every request automatically; external and paired agents can load it with `POST /v1/action` body `{"name":"use_skill","args":{"name":"feather"}}`.
+
 On the first Remote Desktop launch, Feather automatically prepares Windows to keep the session signed in and prevent sleep. Windows may ask for administrator approval once. Keep the app files together so it can find its setup helper. Your VPS provider or organization may enforce different session limits.
 
 Feather automatically starts recording when Remote Desktop disconnects and finishes that run when you reconnect. You can also expand **VPS connection test** at the bottom of the sidebar to start a 5-minute or 60-minute run manually. Reconnect and inspect the timestamps, connection state, and browser input results. Export writes `feather_profile/sportly/vps-test-results.json`. This diagnostic tests browser input in the local control deck. It does not claim that third-party sites or all extensions stayed healthy. Do not use account panels as a test fixture.
