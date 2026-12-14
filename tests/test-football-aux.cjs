@@ -20,7 +20,7 @@ const aux = { eventId: 'sr:match:2222222', product: 1, sport: 'sr:sport:1', mark
 
 function baseContext() {
   const ctx = { Date, Math, Number, String, Set, Promise, performance, console,
-    API_STAKE_UNIT: 10000, API_HDRS: {}, S: { cfg: { apiDirect: true }, balanceKnown: false, balance: 100,
+    API_STAKE_UNIT: 10000, API_HDRS: {}, S: { cfg: { apiDirect: true, targetProfit: 7000 }, balanceKnown: false, balance: 100,
       _apiLastAt: 0, _orderLatencies: [], _slowAccountAlertAt: 0, syncRole: 'independent' },
     messages: [], logs: [], fetchBodies: [],
     log(message) { this.logs.push(message); },
@@ -53,10 +53,39 @@ function baseContext() {
 
   const fallback = baseContext();
   fallback.apiAuxSelection = async () => null;
+  assert.equal(await fallback.apiOrder('home'), false);
+  assert.equal(fallback.fetchBodies.length, 0);
+  fallback.S._apiLastAt = 0;
+  fallback.S.cfg.auxFallbackSingle = true;
   assert.equal(await fallback.apiOrder('home'), true);
   assert.equal(fallback.fetchBodies[0].ticket.selections.length, 1);
   assert.equal(fallback.fetchBodies[0].orderType, 1);
   assert(fallback.messages.some(x => x.message.includes('Aux unavailable') && x.kind === 'warning'));
+
+  const parallel = baseContext();
+  let resolveMain, resolveAux, auxStarted = false;
+  parallel.apiSelection = () => new Promise(resolve => { resolveMain = resolve; });
+  parallel.apiAuxSelection = () => {
+    auxStarted = true;
+    return new Promise(resolve => { resolveAux = resolve; });
+  };
+  parallel.S.cfg.targetProfit = 25;
+  const pending = parallel.apiOrder('home');
+  await new Promise(resolve => setImmediate(resolve));
+  assert(auxStarted, 'Aux starts before main resolves');
+  resolveMain(main);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(parallel.fetchBodies.length, 0, 'waits for both quotes');
+  resolveAux(aux);
+  assert.equal(await pending, true);
+  const stake = parallel.fetchBodies[0].ticket.bets[0].stake.value / 10000;
+  assert.equal(stake, 5);
+  assert(stake * (Number(main.odds) * Number(aux.odds) - 1) <= 25);
+  const minimum = baseContext();
+  minimum.S.cfg.targetProfit = 25;
+  minimum.S.cfg.minStake = 10;
+  assert.equal(await minimum.apiOrder('home'), false);
+  assert.equal(minimum.fetchBodies.length, 0);
 
   const lookup = { apiEvent: async () => ({ sport: { id: 'sr:sport:1' }, markets: [
     { id: 1, desc: 'Match Result', outcomes: [{ id: 'home', desc: 'Home', odds: '1.80' }, { id: 'away', desc: 'Away', odds: '2.10' }] }

@@ -4560,21 +4560,38 @@
     const started = orderNow();
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const [pick, auxDesc, sess] = await Promise.all([
+        const [pick, auxResult, sess] = await Promise.all([
           apiSelection(team),
-          savedAuxPick().catch(e => { log("API: aux setting unavailable — using active game only: " + e.message); toast("Aux setting unavailable — active game only", "warning"); return null; }),
+          savedAuxPick().then(async desc => ({
+            desc, aux: desc ? await apiAuxSelection(desc).catch(() => null) : null
+          }), error => ({ error })),
+
           apiSession()
         ]);
         if (!pick) { log(`API: no resolvable selection for ${team.toUpperCase()} — see log`); toast("Order not sent — active market unavailable", "warning"); return false; }
+        const { desc: auxDesc, aux, error: auxError } = auxResult;
         let picks = pick;
-        if (auxDesc) {
-          const aux = await apiAuxSelection(auxDesc).catch(() => null);
-          if (!aux || aux.eventId === pick.eventId) {
-            log("API: aux unavailable or belongs to active game — using active game only");
-            toast("Aux unavailable — active game only", "warning");
-          } else picks = [pick, aux];
+        const auxProblem = auxError || (auxDesc && (!aux || aux.eventId === pick.eventId));
+        if (auxProblem) {
+          if (!S.cfg.auxFallbackSingle) {
+            log("API: Aux unavailable — order not sent");
+            toast("Aux unavailable — order not sent", "warning");
+            return false;
+          }
+          log("API: Aux unavailable — active game only (fallback enabled)");
+          toast("Aux unavailable — active game only", "warning");
+        } else if (auxDesc) picks = [pick, aux];
+        const combinedOdds = Array.isArray(picks)
+          ? picks.reduce((product, leg) => product * Number(leg.odds), 1)
+          : Number(pick.odds);
+        let stake = calcStake(combinedOdds);
+        if (Array.isArray(picks)) {
+          const cap = Number(S.cfg.targetProfit);
+          stake = Number.isFinite(cap) && cap > 0 && Number.isFinite(combinedOdds) && combinedOdds > 1
+            ? Math.min(stake || 0, Math.floor(cap / (combinedOdds - 1))) : 0;
+          if (stake < (S.cfg.minStake > 0 ? S.cfg.minStake : 1) ||
+              stake * (combinedOdds - 1) > cap) stake = 0;
         }
-        const stake = calcStake(parseFloat(pick.odds));
         if (!stake) { log("API: stake unavailable"); toast("Order not sent — stake unavailable", "warning"); return false; }
         if (S.balanceKnown && S.balance > 0 && S.balance < stake) {
           log(`API: balance ₦${S.balance.toFixed(2)} < stake ₦${stake} — not sending`);
