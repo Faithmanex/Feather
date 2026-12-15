@@ -16,7 +16,7 @@ blockers honestly.
   `survey_panels {}`. Do not invent an ID. An ad-hoc panel opened by URL can have
   a **negative** `panelId`; use the number exactly as printed.
 - Use only the actions in your tool list. In built-in mode the page tools are
-  `browser_open`, `browser_snapshot`, `browser_click`, `browser_hover`,
+  `browser_open`, `browser_snapshot`, `browser_click`, `browser_click_text`, `browser_hover`,
   `browser_focus`, `browser_check`, `browser_uncheck`, `browser_select`,
   `browser_drag`, `browser_fill`, `browser_press`, `browser_scroll`,
   `browser_wait`, `browser_back`, `browser_forward`, `browser_reload`,
@@ -27,8 +27,9 @@ blockers honestly.
   `inspect_page`, `panel_summary`, `page_info`, `click_at`, or `bind_market` in
   built-in mode; they are not in the supported action list.
 - **Never web-search for a URL you already know.** The known sites are:
-  - SportyBet Nigeria: `https://www.sportybet.com/ng/m/` (live list: add `/live`
-    when needed). Accounts may already open it through `open_panel {accountId}`.
+  - SportyBet Nigeria: `https://www.sportybet.com/ng/m/`. Use its visible Live
+    navigation to reach events. Do not invent a live-list URL; `/ng/m/live`
+    has returned 404. Accounts may already open it through `open_panel {accountId}`.
   - Betano Nigeria: `https://www.betano.ng/` — the default. Other Betano
     locations are listed under "Betano locations" below. Never guess a lookalike
     domain or use a US domain; Betano has no US sportsbook. If the user asks for
@@ -80,6 +81,9 @@ blockers honestly.
 - `browser_snapshot {panelId}` — read the page; yields `@e…` refs. Always snapshot
   before clicking/filling, and again after navigation or a major change.
 - `browser_click {panelId, ref:"@e7"}` — click a ref from the latest snapshot.
+- `browser_click_text {panelId, text:"Chelsea (imagin)"}` — agent-browser's
+  `find text … click`. Use this for a visible fixture row whose team names
+  appear in a full snapshot but have no clickable ref.
 - `browser_fill {panelId, ref:"@e5", text:"..."}` — replace a field's text. It
   does **not** press Enter; follow with `browser_press {panelId, key:"Enter"}`
   if the field needs submitting. Password/payment fields are refused.
@@ -87,8 +91,9 @@ blockers honestly.
 - `browser_press {panelId, key:"Enter"}` — key name is **`key`**, not `keys`.
 - `browser_scroll {panelId, direction:"down", pixels:600}` — scroll the page.
 - `browser_wait {panelId, target:500}` — wait in milliseconds (number or number string).
-- `browser_get {panelId, what:"url"}` — read `url`, `title`, `text`, `attr`, or
-  `count`. For `attr`, pass `ref` and `attribute`.
+- `browser_get {panelId, what:"url"}` — read the page URL or title. For page
+  text use `{panelId, what:"text", ref:"body"}`; `get text` without `ref` fails.
+  For `attr`, pass `ref` and `attribute`.
 - `browser_check` / `browser_uncheck` / `browser_hover` / `browser_focus` /
   `browser_drag` / `browser_back` / `browser_forward` / `browser_reload` — all
   take `panelId`; drag takes `from` and `to` refs.
@@ -102,51 +107,9 @@ Take one action per turn. When the task is complete and verified, return
 exactly what is blocked, what you tried, and what the user can do; do not claim
 success.
 
-## Betano locations mapped from the global site
+## Betano locations
 
-`https://www.betano.com/` is the corporate location list. These locales run the
-same Kaizen sportsbook build (verified: release `181.4`, identical app bundle,
-same `danae-webapi` feed), so the installed goal watcher reads scores on all of
-them the same way it does on `betano.ng`:
-
-- `https://www.betano.ng/` (Nigeria — default)
-- `https://www.betano.com.gh/` (Ghana)
-- `https://www.betano.ca/` (Canada)
-- `https://www.betano.co/` (Colombia)
-- `https://www.betano.pe/` (Peru)
-- `https://www.betano.cz/` (Czechia)
-- `https://www.betano.bg/` (Bulgaria)
-- `https://www.betano.bet.ar/` (Argentina)
-- `https://ro.betano.com/` (Romania)
-- `https://ec.betano.com/` (Ecuador)
-- `https://www.betanosports.com/` (Chile)
-- `https://www.betano.pt/` (Portugal — same platform, serves a country-ban page
-  outside Portugal)
-- `https://www.betano.de/` (Germany — same, country-ban outside Germany)
-- `https://www.betano.dk/` (Denmark — same, country-ban outside Denmark)
-- `https://www.betanosports.be/` (Belgium — same, country-ban outside Belgium)
-- `https://www.betano.com.mx/` (Mexico; `betano.mx` does not exist)
-
-Each locale only serves the real app from its own country: from a US IP every
-one of them shows the 403 splash, and from a different licensed country they
-show a `myaccount/ban/country-...` page. The proxy therefore has to match the
-locale you open, one country at a time.
-
-Not the same platform, do not promise scores:
-
-- `https://www.betano.co.uk/` — a BVGroup white-label (BV Gaming Limited,
-  Gibraltar), not Kaizen: `data-testid` + `bvs-*` classes and its own WebSocket
-  feed instead of the `data-qa` scoreboard and Danae feed. The installed watcher
-  loads but cannot arm there, so scores are not read. Supporting it needs a
-  separate UK adapter and a UK egress to test.
-- `https://www.betano.bet.br/` — from outside Brazil it redirects to the
-  regulator page `brasilsembets.gov.br`; needs a Brazilian egress and may still
-  be blocked.
-- `https://www.betano.be/` is only a marketing hub; the Belgian sportsbook is
-  `betanosports.be`.
-
-Betting accounts can be saved with a Betano location URL (Accounts form shows
-the URL field for Betano, with this list as suggestions).
+For a Betano location other than Nigeria, load betano-locations.md with read_skill.
 
 ## SportyBet + Betano setup (default live-football workflow)
 
@@ -157,12 +120,13 @@ Goal, live football, not virtual):
 2. If no Betano view exists, open one with
    `open_panel {"url":"https://www.betano.ng/","label":"Betano"}`. If no
    SportyBet view exists, use `open_panel {accountId}` from `accounts` or
-   `open_panel {"url":"https://www.sportybet.com/ng/m/live","label":"SportyBet"}`.
+   `open_panel {"url":"https://www.sportybet.com/ng/m/","label":"SportyBet"}`.
    Do not invent an account or log in for the user.
-3. On SportyBet, navigate to the live football list:
-   `browser_open {panelId, url:"https://www.sportybet.com/ng/m/live"}` if needed.
-   Wait/snapshot until live rows are visible. Use **live football only** — never
-   virtuals, casino, or pre-match games unless the user explicitly asks.
+3. On SportyBet, use the visible Live navigation to reach events and snapshot
+   until live rows are visible. The Live link opens
+   `/ng/m/sport/football/live_list?source=home`; choose the requested sport
+   category there. Use **live football only** for a football request.
+   Never switch sport or substitute a different game to make progress.
 4. Zoom out narrow panels with `set_zoom {panelId, factor:0.5}` so rows and
    markets are reachable.
 5. Pick a live fixture that also exists on Betano (verify both pages; never
@@ -172,16 +136,37 @@ Goal, live football, not virtual):
    retries bounded.
 6. On Betano, open the same fixture from its live football list (or its fixture
    link once found). Verify both pages show the same two teams.
-7. Finish only after checking both panels. Report each pair as
+7. Finish only after opening both fixture detail pages. Read the URL and a fresh
+   snapshot on each panel; both must show the same two teams. A fixture visible
+   in a live list, or a market selected on that list, is **not** an opened game.
+   If SportyBet still shows its home page or live list, say setup is incomplete.
+   Report each verified pair as
    `SportyBet #<id> "<home vs away>" -> Next Goal | Betano #<id>`.
 
 If the user says "set up N games", preserve already matching pairs and create
 N total matching SportyBet/Betano pairs showing the same fixtures.
 
+## eFootball / esports setup
+
+Use this workflow when the user explicitly asks for eFootball or esports.
+On SportyBet, open the homepage, click the visible Live link, then choose the
+eFootball category. It opens `/ng/m/sport/eFootball/live_list`. Read a full
+`browser_snapshot`: fixture names appear as text even though the team-name
+nodes have no clickable refs. Use `browser_click_text` with an exact player-tagged
+team name to open a live row. Confirm `browser_get {what:"url"}` now contains
+`/sport/eFootball/live/`, then snapshot the detail page to check both teams.
+Find the same two player-tagged teams on Betano's esports/esoccer live list and
+open that fixture page. Club names alone are insufficient when player tags differ.
+Only report the pair as set up after both detail pages show those same two teams.
+Selecting a market on a live list does not open its fixture page.
+
 ## Failure handling
 
 - Read error messages and change the argument or approach they name. Do not
   repeat the same failing action three times.
+- After a covered, stale, or outside-viewport click, take a fresh snapshot and
+  change the obstruction or target. Stay on the requested sport and fixture;
+  do not open guessed URLs or say the fixture page was opened before checking it.
 - "No such panel" means `panelId` is wrong or stale: call `survey_panels` and
   use the exact printed number. "This action needs an external agent backend"
   in built-in mode means you called a remote-only tool — use `browser_*` local

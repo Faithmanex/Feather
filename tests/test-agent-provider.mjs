@@ -73,6 +73,17 @@ for (const provider of Object.keys(replies)) {
   assert.equal(second.done, true);
 }
 
+for (const provider of Object.keys(replies)) {
+  providerReply = replies[provider];
+  await providerTurn({ provider, model: MODELS[provider], reasoningEffort: 'high' },
+    'Check reasoning', 'PANELS: none', false);
+  const body = JSON.parse(JSON.parse(lastRequest.args).body);
+  if (provider === 'openai') assert.equal(body.reasoning.effort, 'high');
+  if (provider === 'gemini') assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, 'high');
+  if (provider === 'claude') assert.equal(body.output_config.effort, 'high');
+  if (provider === 'deepseek') assert.equal(body.reasoning_effort, 'high');
+}
+
 assert.equal(isSupportedAction('place_bet'), false);
 assert.equal(isSupportedAction('capture_screenshot'), false);
 assert.equal(isSupportedAction('list_live_fixtures'), false);
@@ -80,6 +91,7 @@ assert.equal(isSupportedAction('navigate'), false);
 assert.equal(isSupportedAction('browser_snapshot'), true);
 assert.equal(isSupportedAction('browser_click'), true);
 assert.equal(isSupportedAction('browser_select'), true);
+assert.equal(isSupportedAction('browser_click_text'), true);
 assert.equal(isSupportedAction('use_skill'), true);
 assert.equal(isSupportedAction('read_skill'), true);
 assert.equal(isSupportedAction('set_setting'), true);

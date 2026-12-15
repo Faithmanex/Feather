@@ -17,6 +17,7 @@ const DEFAULTS = {
   mode: 'built-in',
   provider: 'deepseek',
   model: MODELS.deepseek,
+  reasoningEffort: 'default',
   backendUrl: 'http://127.0.0.1:8787',
   token: '',
   requireApproval: true,
@@ -460,6 +461,8 @@ async function riskOf(name, args) {
       if (CONSEQUENTIAL.test(label)) return `Click "${label}"`;
     } catch { /* stale refs fail when the action runs */ }
   }
+  if (name === 'browser_click_text' && CONSEQUENTIAL.test(String(args.text || '')))
+    return `Click "${args.text}"`;
 
   // Only labelled element actions can be judged; canvas clicks do not prompt.
   const ref = name === 'drag' ? args.from_ref : name === 'click_element' ? args.ref : null;
@@ -1172,6 +1175,7 @@ function loadSettings() {
   $('agentMode').value = state.settings.mode;
   $('provider').value = state.settings.provider;
   $('model').value = state.settings.model || MODELS[state.settings.provider];
+  $('reasoningEffort').value = state.settings.reasoningEffort || 'default';
   $('requireApproval').checked = state.settings.requireApproval;
   updateModeSettings();
 }
@@ -1222,6 +1226,7 @@ async function seedFromConfig() {
     $('backendUrl').value = state.settings.backendUrl;
     $('token').value = state.settings.token;
     $('agentMode').value = state.settings.mode;
+    $('reasoningEffort').value = state.settings.reasoningEffort || 'default';
     updateModeSettings();
   } catch {
     /* no config file: the settings form is enough */
@@ -1239,6 +1244,7 @@ async function saveSettings() {
     mode: $('agentMode').value,
     provider,
     model: $('model').value.trim() || MODELS[provider],
+    reasoningEffort: $('reasoningEffort').value,
     backendUrl: $('backendUrl').value.trim() || DEFAULTS.backendUrl,
     token: $('token').value.trim(),
     requireApproval: $('requireApproval').checked,

@@ -34,6 +34,8 @@ navigation or a major page change. Use browser_get with what=url or title,
 browser_scroll with direction and pixels, browser_wait with target, and
 browser_press with key. Examples: browser_snapshot {panelId:2};
 browser_click {panelId:2,ref:"@e7"}; browser_fill {panelId:2,ref:"@e5",text:"search"};
+If fixture rows have visible names but no clickable refs, use browser_click_text
+{panelId:2,text:"exact visible team name"}, then check the URL and snapshot.
 browser_open {panelId:2,url:"https://example.com"}. To set up N games, preserve existing matching pairs
 and make N SportyBet/Betano pairs showing the same fixtures. Check both pages
 before claiming a pair is set up. Never fill password or card fields. Never place or confirm a bet. Never use a
@@ -90,11 +92,13 @@ function message(role, content) {
   if (history.length > 18) history.splice(1, history.length - 18);
 }
 
-function requestBody(provider, model, messages = history) {
+function requestBody(provider, model, messages = history, reasoningEffort = 'default') {
   const INSTRUCTIONS = instructionsText();
+  const effort = reasoningEffort === 'low' || reasoningEffort === 'high' ? reasoningEffort : null;
   if (provider === 'openai') {
     return { model, instructions: INSTRUCTIONS, input: messages,
-      text: { format: { type: 'json_object' } }, max_output_tokens: 3072, store: false };
+      text: { format: { type: 'json_object' } }, max_output_tokens: 3072, store: false,
+      ...(effort ? { reasoning: { effort } } : {}) };
   }
   const exchange = [{ role: 'system', content: INSTRUCTIONS }, ...messages];
   if (provider === 'gemini') {
@@ -103,22 +107,25 @@ function requestBody(provider, model, messages = history) {
       contents: messages.map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }],
       })),
-      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 2048 },
+      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 2048,
+        ...(effort ? { thinkingConfig: { thinkingLevel: effort } } : {}) },
     };
   }
   if (provider === 'claude') {
     return {
       model, max_tokens: 2048, system: INSTRUCTIONS,
+      ...(effort ? { thinking: { type: 'adaptive' }, output_config: { effort } } : {}),
       messages: messages.map((m) => ({ role: m.role, content: m.content })),
     };
   }
-  return { model, messages: exchange, response_format: { type: 'json_object' } };
+  return { model, messages: exchange, response_format: { type: 'json_object' },
+    ...(effort ? { thinking: { type: 'enabled' }, reasoning_effort: effort } : {}) };
 }
 
 export async function providerConnectionTest(settings) {
-  const { provider, model } = settings;
+  const { provider, model, reasoningEffort } = settings;
   const messages = [{ role: 'user', content: 'Reply with {"text":"Connected","done":true,"action":null}.' }];
-  const wire = await call('ai_request', { provider, model, body: JSON.stringify(requestBody(provider, model, messages)) });
+  const wire = await call('ai_request', { provider, model, body: JSON.stringify(requestBody(provider, model, messages, reasoningEffort)) });
   if (wire.error) throw new Error(wire.error);
   let result;
   try { result = JSON.parse(wire.body || '{}'); } catch { throw new Error('The AI provider returned invalid JSON.'); }
@@ -139,8 +146,8 @@ function contentOf(provider, result) {
 async function next(settings, repairing = false) {
   const thisGeneration = generation;
   if (++steps > 40) return { text: 'I stopped after 40 steps. Send a new instruction to continue.', done: true };
-  const { provider, model } = settings;
-  const request = { provider, model, body: JSON.stringify(requestBody(provider, model)) };
+  const { provider, model, reasoningEffort } = settings;
+  const request = { provider, model, body: JSON.stringify(requestBody(provider, model, history, reasoningEffort)) };
   let wire;
   for (let attempt = 0; attempt < 2; attempt++) {
     try { wire = await call('ai_request', request); }

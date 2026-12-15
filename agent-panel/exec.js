@@ -15,6 +15,7 @@ const BROWSER = {
   browser_open: (a) => ['open', String(a.url || '')],
   browser_snapshot: () => ['snapshot', '-c'],
   browser_click: (a) => ['click', String(a.ref || '')],
+  browser_click_text: (a) => ['find', 'text', String(a.text || ''), 'click'],
   browser_hover: (a) => ['hover', String(a.ref || '')],
   browser_focus: (a) => ['focus', String(a.ref || '')],
   browser_check: (a) => ['check', String(a.ref || '')],
@@ -43,7 +44,8 @@ async function browserAction(name, args, panelId) {
   }
   const command = BROWSER[name](args);
   if (!command[0] || command.some((v) => v.length > 8192) ||
-      (['browser_click', 'browser_hover', 'browser_focus', 'browser_check', 'browser_uncheck', 'browser_fill', 'browser_select'].includes(name) && !args.ref))
+      (['browser_click', 'browser_hover', 'browser_focus', 'browser_check', 'browser_uncheck', 'browser_fill', 'browser_select'].includes(name) && !args.ref) ||
+      (name === 'browser_click_text' && !String(args.text || '').trim()))
     throw new Error(`Invalid ${name} argument.`);
   const wire = await call('agent_browser', { panelId, command });
   let result;

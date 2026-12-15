@@ -22,4 +22,6 @@ await executeJ('browser_open', { url: 'https://example.com/' }, 7);
 assert.deepEqual(JSON.parse(requests[1].args).command, ['open', 'https://example.com/']);
 await executeJ('browser_click', { ref: '@e1' }, 7);
 assert.deepEqual(JSON.parse(requests[2].args).command, ['click', '@e1']);
+await executeJ('browser_click_text', { text: 'Chelsea (imagin)' }, 7);
+assert.deepEqual(JSON.parse(requests[3].args).command, ['find', 'text', 'Chelsea (imagin)', 'click']);
 console.log('agent-browser executor adapter passed.');
