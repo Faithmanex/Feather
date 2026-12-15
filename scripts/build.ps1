@@ -10,8 +10,6 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 Set-Location $root
 
-& "$PSScriptRoot\setup-agent-browser.ps1"
-
 . "$PSScriptRoot\setup_build_env.ps1"
 
 $buildDir = Join-Path $root "build"
@@ -24,9 +22,6 @@ $cl = Join-Path $msvcBin "cl.exe"
 
 $srcFiles = @(
     "src\main.cpp",
-    "src\Agent\AgentHost.cpp",
-    "src\Agent\AgentNetwork.cpp",
-    "src\Agent\AgentPairServer.cpp",
     "src\Extension\ExtensionLoader.cpp",
     "src\Sportly\SportlyWorkspace.cpp",
     "src\Storage\SqliteStore.cpp",

@@ -37,22 +37,11 @@ constexpr wchar_t kBrowserFlags[] =
     L"--disable-renderer-backgrounding "
     L"--disable-features=CalculateNativeWinOcclusion";
 
-/**
- * agent-browser attaches to Feather's WebView2 environment through local CDP.
- * FEATHER_CDP_PORT can override the default when another app uses that port.
- */
 std::wstring BrowserFlags(const std::wstring& proxyUrl = {}) {
     std::wstring flags = kBrowserFlags;
-    wchar_t port[16]{};
-    if (GetEnvironmentVariableW(L"FEATHER_CDP_PORT", port, 16) == 0 || !port[0])
-        wcscpy_s(port, L"9333");
-    flags += L" --remote-debugging-address=127.0.0.1 --remote-debugging-port=";
-    flags += port;
     if (!proxyUrl.empty()) {
         flags += L" --proxy-server=" + proxyUrl;
-        // Keep agent-panel's local backend and Feather's virtual host off the
-        // proxy, so the AI dock still talks to this machine.
-        flags += L" --proxy-bypass-list=127.0.0.1;localhost;feather.agent";
+        flags += L" --proxy-bypass-list=127.0.0.1;localhost";
     }
     return flags;
 }
@@ -346,16 +335,9 @@ SportlyWorkspace::SportlyWorkspace(HWND parent, std::shared_ptr<SqliteStore> sto
     std::error_code ec;
     std::filesystem::create_directories(m_dataRoot, ec);
 
-    // The agent host owns no browser logic: it forwards app commands here and
-    // executes page commands through WebView2. Configured once, at construction.
-    m_agentHost.SetRootDir(base.wstring());
-    m_agentHost.SetAppHandler([this](const std::string& cmd, const std::string& args) {
-        return HandleAgentCommand(cmd, args);
-    });
 }
 
 SportlyWorkspace::~SportlyWorkspace() {
-    m_pairServer.Stop();
     if (m_hwnd) WTSUnRegisterSessionNotification(m_hwnd);
     KillTimer(m_hwnd, kVpsTimer);
     SavePanelSession();
@@ -369,7 +351,6 @@ SportlyWorkspace::~SportlyWorkspace() {
     m_panels.clear();
     if (m_topController) { m_topController->Close(); m_topController = nullptr; m_topWebView = nullptr; }
     if (m_sideController) { m_sideController->Close(); m_sideController = nullptr; m_sideWebView = nullptr; }
-    if (m_agentController) { m_agentController->Close(); m_agentController = nullptr; m_agentWebView = nullptr; }
 }
 
 bool SportlyWorkspace::Create() {
@@ -394,7 +375,6 @@ bool SportlyWorkspace::Create() {
         Log("SportlyWorkspace: failed to create child window");
         return false;
     }
-    m_agentHost.SetDispatchWindow(m_hwnd);
 
     // Settings (persisted in the same SQLite store as the rest of Feather).
     auto flag = [this](const char* key, bool def) {
@@ -430,11 +410,7 @@ bool SportlyWorkspace::Create() {
     m_settings.rebetEnabled = flag("rebet", false);
     m_settings.resetIntervalMs = static_cast<int>(num("reset_ms", 400.0));
     m_sideWidth = static_cast<int>(num("side_width", static_cast<double>(kSidebarWidth)));
-    m_agentWidth = static_cast<int>(num("agent_width", static_cast<double>(kAgentWidth)));
     m_settings.autoRebet = flag("auto_reset", false);
-    // The agent dock starts collapsed; once the user opens it, remember that
-    // choice for the next launch.
-    m_agentVisible = flag("agent_visible", false);
 
     if (m_store) {
         // The bundled SQLite is built with SQLITE_OMIT_AUTOINCREMENT. A table
@@ -540,22 +516,6 @@ LRESULT CALLBACK SportlyWorkspace::WndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 
 LRESULT SportlyWorkspace::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
-        case AgentHost::kNetworkResultMessage:
-            AgentHost::DeliverNetworkResult(lParam);
-            return 0;
-        case AgentPairServer::kRequestMessage:
-            m_pairServer.DeliverRequest(lParam, [this](const std::string& id,
-                    const std::string& path, const std::string& body) {
-                if (!m_agentWebView) {
-                    m_pairServer.Complete(id, "{\"error\":\"Agent panel unavailable\"}");
-                    return;
-                }
-                const std::string message = "{\"type\":\"agent:pair-request\",\"id\":\"" +
-                    JsonEscape(id) + "\",\"path\":\"" + JsonEscape(path) +
-                    "\",\"body\":\"" + JsonEscape(body) + "\"}";
-                m_agentWebView->PostWebMessageAsJson(Utf8ToWide(message).c_str());
-            });
-            return 0;
         case WM_SIZE:
             Layout();
             return 0;
@@ -589,11 +549,6 @@ LRESULT SportlyWorkspace::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         case WM_TIMER:
             if (wParam == kVpsTimer) { VpsTick(); return 0; }
-            if (wParam == kSelfTestTimer) {
-                KillTimer(m_hwnd, kSelfTestTimer);
-                RunAgentSelfTest();
-                return 0;
-            }
             if (wParam == kLoginTimer) {
                 KillTimer(m_hwnd, kLoginTimer);
                 auto pending = m_pendingLogin;
@@ -647,7 +602,6 @@ void SportlyWorkspace::EnsureEnvironment() {
                 m_envReady = true;
                 CleanupDeletedAccountProfiles();
                 CreateUiControllers();
-                CreateAgentController();
                 RestorePanelSession();
 
                 auto pending = m_pendingOpenAccounts;
@@ -781,378 +735,9 @@ void SportlyWorkspace::LoadUiHtml(ICoreWebView2* webView, bool topBar) {
     webView->NavigateToString(wide.c_str());
 }
 
-/* ------------------------------------------------------------------ agent */
-
-void SportlyWorkspace::CreateAgentController() {
-    if (!m_environment || !m_hwnd || m_agentController) return;
-
-    wil::com_ptr<ICoreWebView2Environment10> env10;
-    if (FAILED(m_environment->QueryInterface(IID_PPV_ARGS(&env10))) || !env10) {
-        AddLog(L"The agent needs WebView2 isolated profiles.");
-        return;
-    }
-
-    wil::com_ptr<ICoreWebView2ControllerOptions> options;
-    if (FAILED(env10->CreateCoreWebView2ControllerOptions(&options)) || !options) return;
-    // Its own profile, so the agent's settings and localStorage cannot collide
-    // with the deck UI or with any betting account's cookies.
-    options->put_ProfileName(L"feather_agent");
-    options->put_IsInPrivateModeEnabled(FALSE);
-
-    env10->CreateCoreWebView2ControllerWithOptions(
-        m_hwnd, options.get(),
-        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [this](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
-                if (FAILED(result) || !controller) {
-                    Log("SportlyWorkspace: agent controller creation failed");
-                    return result;
-                }
-                wil::com_ptr<ICoreWebView2> webView;
-                controller->get_CoreWebView2(&webView);
-
-                wil::com_ptr<ICoreWebView2Settings> settings;
-                if (webView && SUCCEEDED(webView->get_Settings(&settings)) && settings) {
-                    settings->put_IsScriptEnabled(TRUE);
-                    settings->put_IsWebMessageEnabled(TRUE);
-                    settings->put_AreDefaultScriptDialogsEnabled(FALSE);
-                    settings->put_AreDefaultContextMenusEnabled(FALSE);
-                    settings->put_AreDevToolsEnabled(TRUE);
-                    settings->put_IsStatusBarEnabled(FALSE);
-                }
-                controller->put_IsVisible(TRUE);
-                OnAgentControllerReady(controller, webView.get());
-                return S_OK;
-            }).Get());
-}
-
-void SportlyWorkspace::OnAgentControllerReady(ICoreWebView2Controller* controller, ICoreWebView2* webView) {
-    m_agentController = controller;
-    m_agentWebView = webView;
-    if (!webView) return;
-    Log("SportlyWorkspace: agent panel ready");
-
-    HookAgentMessages(webView);
-
-    // Serve agent-panel/ from disk on a stable origin, so the panel can use ES
-    // modules and real CSS files rather than one giant inline HTML string.
-    wil::com_ptr<ICoreWebView2_3> wv3;
-    if (SUCCEEDED(webView->QueryInterface(IID_PPV_ARGS(&wv3))) && wv3) {
-        std::filesystem::path folder = std::filesystem::current_path() / L"agent-panel";
-        wv3->SetVirtualHostNameToFolderMapping(
-            L"feather.agent", folder.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
-    }
-
-    webView->add_NavigationCompleted(
-        Callback<ICoreWebView2NavigationCompletedEventHandler>(
-            [this](ICoreWebView2* /*sender*/, ICoreWebView2NavigationCompletedEventArgs* /*args*/) -> HRESULT {
-                SendUiState();
-                return S_OK;
-            }).Get(), nullptr);
-
-    webView->Navigate(L"https://feather.agent/index.html");
-    if (m_store && m_store->GetConfig("sportly_mv_agent_pair_enabled", "0") == "1") {
-        m_pairServer.Start(m_hwnd);
-    }
-    Layout();
-
-    // Diagnostics: FEATHER_AGENT_SELFTEST=1 evaluates a read-only snapshot on
-    // the focused panel and logs the result, so the page-agent path can be
-    // verified without clicking anything.
-    if (GetEnvironmentVariableW(L"FEATHER_AGENT_SELFTEST", nullptr, 0) > 0) {
-        SetTimer(m_hwnd, kSelfTestTimer, 8000, nullptr);
-    }
-}
-
-void SportlyWorkspace::RunAgentSelfTest() {
-    const int64_t id = m_focusId ? m_focusId : (m_panels.empty() ? 0 : m_panels.front()->panelId);
-    if (!id) {
-        Log("selftest: no panel open");
-        return;
-    }
-
-    const std::string expr = "__bp.snapshot(20,200)";
-    const std::string cdpParams = "{\"expression\":\"" + expr + "\",\"returnByValue\":true}";
-    const std::string args = "{\"panelId\":" + std::to_string(id) +
-                             ",\"method\":\"Runtime.evaluate\",\"params\":\"" + JsonEscape(cdpParams) + "\"}";
-
-    m_agentHost.Call("cdp", args, [this, id](bool ok, const std::string& out) {
-        Log("selftest panel " + std::to_string(id) + ": ok=" + (ok ? "1" : "0") +
-            " bytes=" + std::to_string(out.size()));
-        Log("selftest: " + out.substr(0, 240));
-
-        // Input is the other half of the contract. A pointer move proves the
-        // Input domain is reachable through WebView2's CDP without clicking
-        // anything on the page.
-        const std::string moveParams =
-            "{\"type\":\"mouseMoved\",\"x\":5,\"y\":5,\"button\":\"none\",\"buttons\":0}";
-        const std::string moveArgs = "{\"panelId\":" + std::to_string(id) +
-                                     ",\"method\":\"Input.dispatchMouseEvent\",\"params\":\"" +
-                                     JsonEscape(moveParams) + "\"}";
-        m_agentHost.Call("cdp", moveArgs, [](bool moveOk, const std::string& moveOut) {
-            Log("selftest input: ok=" + std::string(moveOk ? "1" : "0") + " " + moveOut.substr(0, 120));
-        });
-
-        // Zoom is how the agent compensates for a narrow dock. Fit to 1000 CSS
-        // pixels and log the resulting zoom + width.
-        const std::string zoomArgs =
-            "{\"panelId\":" + std::to_string(id) + ",\"fit\":true,\"target\":1000}";
-        m_agentHost.Call("set_zoom", zoomArgs, [this, id](bool zoomOk, const std::string& zoomOut) {
-            Log("selftest zoom: ok=" + std::string(zoomOk ? "1" : "0") + " " + zoomOut.substr(0, 160));
-            // Leave the user's view as it was; the probe is not a settings change.
-            const std::string resetArgs = "{\"panelId\":" + std::to_string(id) + ",\"factor\":1}";
-            m_agentHost.Call("set_zoom", resetArgs, [](bool resetOk, const std::string& resetOut) {
-                Log("selftest zoom reset: ok=" + std::string(resetOk ? "1" : "0") + " " + resetOut.substr(0, 100));
-            });
-        });
-    });
-}
-
-void SportlyWorkspace::HookAgentMessages(ICoreWebView2* webView) {
-    if (!webView) return;
-    webView->add_WebMessageReceived(
-        Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-            [this](ICoreWebView2* /*sender*/, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                wil::unique_cotaskmem_string raw;
-                if (SUCCEEDED(args->get_WebMessageAsJson(&raw)) && raw) {
-                    HandleAgentMessage(WideToUtf8(raw.get()));
-                }
-                return S_OK;
-            }).Get(), nullptr);
-}
-
-void SportlyWorkspace::HandleAgentMessage(const std::string& json) {
-    simdjson::dom::parser parser;
-    simdjson::dom::element doc;
-    if (parser.parse(json).get(doc) != simdjson::SUCCESS) return;
-
-    simdjson::dom::object obj;
-    if (doc.get_object().get(obj) != simdjson::SUCCESS) return;
-
-    std::string_view type;
-    if (obj["cmd"].get_string().get(type) == simdjson::SUCCESS) {
-        // The agent panel also carries its own resize handle, which speaks the
-        // same command vocabulary as the docked UI views.
-        HandleCommand(std::string(type), json, false);
-        return;
-    }
-    if (obj["type"].get_string().get(type) != simdjson::SUCCESS) return;
-    if (type == "agent:pair-result") {
-        std::string_view id, result;
-        if (obj["id"].get_string().get(id) == simdjson::SUCCESS &&
-            obj["result"].get_string().get(result) == simdjson::SUCCESS) {
-            m_pairServer.Complete(std::string(id), std::string(result));
-        }
-        return;
-    }
-    if (type != "agent") return;
-
-    std::string id, tool, argsJson;
-    std::string_view sv;
-    if (obj["id"].get_string().get(sv) == simdjson::SUCCESS) id.assign(sv);
-    if (obj["tool"].get_string().get(sv) == simdjson::SUCCESS) tool.assign(sv);
-    // args is sent as a JSON *string* so it can be handed to the host intact.
-    if (obj["args"].get_string().get(sv) == simdjson::SUCCESS) argsJson.assign(sv);
-
-    m_agentHost.Call(tool, argsJson, [this, id](bool ok, const std::string& out) {
-        SendAgentResult(id, ok, out);
-    });
-    if (tool == "ai_key_save" || tool == "ai_request") {
-        Log("AgentHost: tool " + tool);
-    } else {
-        Log("AgentHost: tool " + tool + (argsJson.size() > 120 ? argsJson.substr(0, 120) + "…" : argsJson));
-    }
-}
-
-void SportlyWorkspace::SendAgentResult(const std::string& id, bool ok, const std::string& json) {
-    if (!m_agentWebView) return;
-    std::string payload = "{\"type\":\"agent:result\",\"id\":\"" + JsonEscape(id) +
-                          "\",\"ok\":" + (ok ? "true" : "false") +
-                          ",\"result\":" + (json.empty() ? "null" : json) + "}";
-    m_agentWebView->PostWebMessageAsJson(Utf8ToWide(payload).c_str());
-}
-
-void SportlyWorkspace::ToggleAgentPanel() {
-    m_agentVisible = !m_agentVisible;
-    if (m_agentController) m_agentController->put_IsVisible(m_agentVisible ? TRUE : FALSE);
-    if (m_store) {
-        m_store->SetConfig("sportly_mv_agent_visible", m_agentVisible ? "1" : "0");
-    }
-    Layout();
-    SendUiState();
-}
-
-std::string SportlyWorkspace::HandleAgentCommand(const std::string& cmd, const std::string& argsJson) {
-    simdjson::dom::parser parser;
-    simdjson::dom::element doc;
-    if (parser.parse(argsJson.empty() ? "{}" : argsJson).get(doc) != simdjson::SUCCESS) {
-        return "{\"ok\":false,\"error\":\"arguments were not valid JSON\"}";
-    }
-    simdjson::dom::object args;
-    if (doc.get_object().get(args) != simdjson::SUCCESS) {
-        return "{\"ok\":false,\"error\":\"arguments must be an object\"}";
-    }
-
-    auto intArg = [&args](const char* key, int64_t dflt) {
-        int64_t v = 0;
-        return args[key].get_int64().get(v) == simdjson::SUCCESS ? v : dflt;
-    };
-    auto strArg = [&args](const char* key) {
-        std::string out;
-        std::string_view sv;
-        if (args[key].get_string().get(sv) == simdjson::SUCCESS) out.assign(sv);
-        return out;
-    };
-
-    if (cmd == "pair_status") {
-        const std::string token = m_pairServer.Token();
-        return "{\"enabled\":" + std::string(m_pairServer.Running() ? "true" : "false") +
-               ",\"port\":8788,\"token\":\"" + JsonEscape(token) + "\"}";
-    }
-    if (cmd == "pair_enable") {
-        bool enabled = false;
-        if (args["enabled"].get_bool().get(enabled) != simdjson::SUCCESS)
-            return "{\"ok\":false,\"error\":\"enabled must be true or false\"}";
-        if (enabled && !m_pairServer.Start(m_hwnd))
-            return "{\"ok\":false,\"error\":\"Could not start local pairing API on port 8788\"}";
-        if (!enabled) m_pairServer.Stop();
-        if (m_store) m_store->SetConfig("sportly_mv_agent_pair_enabled", enabled ? "1" : "0");
-        return "{\"ok\":true,\"enabled\":" + std::string(enabled ? "true" : "false") + "}";
-    }
-    if (cmd == "accounts") return BuildAccountsJson();
-    if (cmd == "settings") return BuildSettingsJson();
-
-    if (cmd == "set_setting") {
-        // Reuse the deck's own handler so the agent and the top strip cannot
-        // drift apart. It also persists the value and re-applies panel rules.
-        HandleCommand("set_setting", argsJson, false);
-        return BuildSettingsJson();
-    }
-    if (cmd == "open_all") { OpenAllAccounts(); return "{\"ok\":true}"; }
-    if (cmd == "toggle_agent") { ToggleAgentPanel(); return "{\"ok\":true}"; }
-
-    if (cmd == "open_panel") {
-        const int64_t accountId = intArg("accountId", 0);
-        const std::string url = strArg("url");
-        SportlyAccount acct;
-        if (accountId > 0 && FindAccount(accountId, acct)) {
-            CreatePanel(acct, url.empty() ? AccountUrl(acct) : Utf8ToWide(url));
-            return "{\"ok\":true,\"mode\":\"account\"}";
-        }
-        if (url.rfind("http", 0) != 0) {
-            return "{\"ok\":false,\"error\":\"open_panel needs a positive accountId or an http(s) url\"}";
-        }
-        // Ad-hoc panel: a negative id keeps its profile separate from every
-        // account. Known betting hosts still get the right site tag so the
-        // HUD/watcher extension is installed; unknown sites keep it off.
-        SportlyAccount adhoc;
-        adhoc.id = m_nextAdhocPanel--;
-        const std::string labelArg = strArg("label");
-        adhoc.label = Utf8ToWide(labelArg.empty() ? url : labelArg);
-        std::string lowerUrl = url;
-        for (char& c : lowerUrl) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-        if (lowerUrl.find("sportybet.com") != std::string::npos) adhoc.site = L"sportybet";
-        else if (lowerUrl.find("betano.") != std::string::npos || lowerUrl.find("betanosports.") != std::string::npos) adhoc.site = L"betano";
-        else if (lowerUrl.find("football.com") != std::string::npos) adhoc.site = L"football";
-        else adhoc.site = L"adhoc";
-        adhoc.startUrl = Utf8ToWide(url);
-        CreatePanel(adhoc, adhoc.startUrl);
-        return "{\"ok\":true,\"mode\":\"ad-hoc\"}";
-    }
-
-    if (cmd == "close_panel") {
-        ClosePanel(intArg("panelId", 0));
-        return "{\"ok\":true}";
-    }
-
-    if (cmd == "focus_panel") {
-        const int64_t id = intArg("panelId", 0);
-        if (!FindPanel(id)) return "{\"ok\":false,\"error\":\"no such panel\"}";
-        m_focusId = id;
-        m_agentHost.SetFocus(id);
-        SendUiState();
-        Layout();
-        return "{\"ok\":true}";
-    }
-
-    if (cmd == "navigate") {
-        const int64_t id = intArg("panelId", 0);
-        const std::string url = strArg("url");
-        if (url.rfind("http", 0) != 0) return "{\"ok\":false,\"error\":\"only http(s) urls\"}";
-        SportlyPanel* panel = FindPanel(id);
-        if (!panel) return "{\"ok\":false,\"error\":\"no such panel\"}";
-        NavigatePanel(panel, Utf8ToWide(url));
-        m_agentHost.SetFocus(id);
-        return "{\"ok\":true}";
-    }
-
-    if (cmd == "reload_panel") {
-        SportlyPanel* panel = FindPanel(intArg("panelId", 0));
-        if (!panel || !panel->webView) return "{\"ok\":false,\"error\":\"no such panel\"}";
-        panel->webView->Reload();
-        return "{\"ok\":true}";
-    }
-
-    if (cmd == "go_back") {
-        SportlyPanel* panel = FindPanel(intArg("panelId", 0));
-        if (!panel || !panel->webView) return "{\"ok\":false,\"error\":\"no such panel\"}";
-        // GoBack returns E_INVALIDARG when there is nothing to go back to.
-        panel->webView->GoBack();
-        return "{\"ok\":true}";
-    }
-
-    if (cmd == "reorder_panel") {
-        ReorderPanel(intArg("panelId", 0), intArg("beforePanelId", 0));
-        return "{\"ok\":true}";
-    }
-
-    if (cmd == "set_zoom") {
-        SportlyPanel* panel = FindPanel(intArg("panelId", 0));
-        if (!panel || !panel->controller) return "{\"ok\":false,\"error\":\"no such panel\"}";
-
-        double factor = 0.0;
-        const bool haveFactor = args["factor"].get_double().get(factor) == simdjson::SUCCESS;
-        bool fit = false;
-        args["fit"].get_bool().get(fit);
-        const int64_t target = intArg("target", 1000);
-
-        // Bounds are physical pixels; WebView2 zoom works on DIPs. The CSS
-        // width a page sees is dipWidth / zoom, so fitting to a target width
-        // is just dipWidth / target — no page round trip needed.
-        RECT bounds{};
-        if (FAILED(panel->controller->get_Bounds(&bounds))) {
-            return "{\"ok\":false,\"error\":\"could not read the panel bounds\"}";
-        }
-        const UINT dpi = GetDpiForWindow(m_hwnd);
-        const double scale = (dpi > 0 ? dpi : 96) / 96.0;
-        const double dipWidth = (bounds.right - bounds.left) / (scale > 0 ? scale : 1.0);
-
-        if (fit) {
-            if (target <= 0) return "{\"ok\":false,\"error\":\"target must be a positive CSS width\"}";
-            factor = dipWidth / static_cast<double>(target);
-        }
-        if (!(factor > 0.0)) {
-            return "{\"ok\":false,\"error\":\"set_zoom needs a factor, or fit:true\"}";
-        }
-        // Fitting ten panels to 1000 CSS pixels each asks for ~0.35, which is
-        // unreadable. Fit stays in a usable band and reports what it achieved.
-        factor = fit ? std::clamp(factor, 0.5, 1.5) : std::clamp(factor, 0.25, 3.0);
-
-        panel->controller->put_ZoomFactor(factor);
-        panel->zoomFactor = factor;
-        PushZoomToPanel(panel);
-
-        std::ostringstream out;
-        out << "{\"ok\":true,\"zoom\":" << factor
-            << ",\"cssWidth\":" << static_cast<int>(dipWidth / factor) << "}";
-        return out.str();
-    }
-    return {};
-}
-
 void SportlyWorkspace::NotifyWindowMoved() {
     if (m_topController) m_topController->NotifyParentWindowPositionChanged();
     if (m_sideController) m_sideController->NotifyParentWindowPositionChanged();
-    if (m_agentController) m_agentController->NotifyParentWindowPositionChanged();
     for (auto& p : m_panels) {
         if (p && p->controller) p->controller->NotifyParentWindowPositionChanged();
     }
@@ -1175,18 +760,11 @@ void SportlyWorkspace::Layout() {
 
     int topH = std::min(scaled(kTopBarHeight), h);
     int sideW = std::min(scaled(m_sideWidth), std::max(scaled(200), w / 3));
-    int agentW = (m_agentController && m_agentVisible)
-                     ? std::min(scaled(m_agentWidth), std::max(scaled(280), w / 4))
-                     : 0;
-
     {
-        static int lastW = -1, lastH = -1, lastAgent = -1;
-        if (w != lastW || h != lastH || agentW != lastAgent) {
-            lastW = w; lastH = h; lastAgent = agentW;
-            Log("Layout: client=" + std::to_string(w) + "x" + std::to_string(h) +
-                " agentW=" + std::to_string(agentW) +
-                " agentCtrl=" + (m_agentController ? "yes" : "no") +
-                " visible=" + (m_agentVisible ? "yes" : "no"));
+        static int lastW = -1, lastH = -1;
+        if (w != lastW || h != lastH) {
+            lastW = w; lastH = h;
+            Log("Layout: client=" + std::to_string(w) + "x" + std::to_string(h));
         }
     }
 
@@ -1200,13 +778,7 @@ void SportlyWorkspace::Layout() {
         m_sideController->put_Bounds(r);
         m_sideController->put_IsVisible(TRUE);
     }
-    if (m_agentController) {
-        RECT r{w - agentW, topH, w, h};
-        m_agentController->put_Bounds(r);
-        m_agentController->put_IsVisible(agentW > 0 ? TRUE : FALSE);
-    }
-
-    RECT content{sideW, topH, w - agentW, h};
+    RECT content{sideW, topH, w, h};
     if (RectEmpty(content)) return;
 
     size_t n = m_panels.size();
@@ -1559,8 +1131,6 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
                 SavePanelSession();
 
                 HookPanel(raw);
-                m_agentHost.Attach(panelId, raw->webView.get(), WideToUtf8(label), WideToUtf8(site),
-                                   WideToUtf8(targetUrl));
                 bool navigateAfterExtension = false;
                 if (m_settings.loadEngineExtension && site != L"adhoc") {
                     std::wstring root = ExtensionLoader::GetSportlyRoot();
@@ -1776,7 +1346,6 @@ void SportlyWorkspace::OnPanelNavigationCompleted(SportlyPanel* panel) {
     panel->ready = true;
     panel->status = L"online";
     ApplyRulesToPanel(panel);
-    m_agentHost.UpdateMeta(panel->panelId, WideToUtf8(panel->url), WideToUtf8(panel->title));
 
     SportlyAccount acct;
     if ((panel->manualLoginPending || m_settings.autoLogin) &&
@@ -1904,7 +1473,6 @@ void SportlyWorkspace::ClosePanel(int64_t panelId) {
                 (*it)->controller = nullptr;
                 (*it)->webView = nullptr;
             }
-            m_agentHost.Detach(panelId);
             m_panels.erase(it);
             break;
         }
@@ -2067,27 +1635,21 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
             SavePanelSession();
             SendUiState();
         }
-    } else if (cmd == "set_side_width" || cmd == "set_agent_width") {
+    } else if (cmd == "set_side_width") {
         // Drag handles stream widths while the pointer moves; only the final
         // position is written to the store so a drag is not a burst of writes.
-        const bool isSide = cmd == "set_side_width";
-        const int requested = static_cast<int>(getInt("width", isSide ? m_sideWidth : m_agentWidth));
+        const int requested = static_cast<int>(getInt("width", m_sideWidth));
         const bool commit = getBool("commit", false);
-        const int lo = isSide ? 220 : 260;
-        const int hi = isSide ? 720 : 900;
-        const int w = std::clamp(requested, lo, hi);
-        if (isSide) m_sideWidth = w; else m_agentWidth = w;
+        const int w = std::clamp(requested, 220, 720);
+        m_sideWidth = w;
         Layout();
         if (commit && m_store) {
-            m_store->SetConfig(isSide ? "sportly_mv_side_width" : "sportly_mv_agent_width",
-                               std::to_string(w));
+            m_store->SetConfig("sportly_mv_side_width", std::to_string(w));
         }
     } else if (cmd == "reload_all") {
         ReloadAll();
     } else if (cmd == "open_all") {
         OpenAllAccounts();
-    } else if (cmd == "toggle_agent") {
-        ToggleAgentPanel();
     } else if (cmd == "close_all") {
         std::vector<int64_t> ids;
         for (auto& p : m_panels) if (p) ids.push_back(p->panelId);
@@ -2402,13 +1964,7 @@ void SportlyWorkspace::SendToUi(const std::string& json) {
 }
 
 void SportlyWorkspace::SendUiState() {
-    if (m_focusId) m_agentHost.SetFocus(m_focusId);
     if (m_topWebView || m_sideWebView) SendToUi(BuildStateJson());
-    // Keep the agent's panel list current without it having to poll.
-    if (m_agentWebView) {
-        std::string payload = "{\"type\":\"agent:panels\",\"panels\":" + m_agentHost.PanelsJson() + "}";
-        m_agentWebView->PostWebMessageAsJson(Utf8ToWide(payload).c_str());
-    }
 }
 
 void SportlyWorkspace::VpsResult(bool ok, const std::string& detail) {
@@ -2472,7 +2028,6 @@ std::string SportlyWorkspace::BuildVpsJson() {
 std::string SportlyWorkspace::BuildStateJson() {
     std::ostringstream ss;
     ss << "{\"type\":\"state\",\"focusId\":" << m_focusId
-       << ",\"agentVisible\":" << (m_agentVisible ? "true" : "false")
        << ",\"accounts\":" << BuildAccountsJson()
        << ",\"panels\":" << BuildPanelsJson()
        << ",\"settings\":" << BuildSettingsJson()

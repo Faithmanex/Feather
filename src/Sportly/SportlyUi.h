@@ -243,8 +243,6 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
   <div class="row">
     <div class="brand"><span class="b" aria-hidden="true">F</span> Feather <span class="pill">Multiview</span></div>
     <div class="divider" aria-hidden="true"></div>
-    <button id="toggleAgentTop" title="Show or hide the agent panel" aria-label="Toggle agent panel" aria-pressed="false">Agent &#9656;</button>
-    <div class="divider" aria-hidden="true"></div>
     <label class="sr-only" for="url">Address bar</label>
     <input id="url" type="url" spellcheck="false" placeholder="https://www.sportybet.com/ng/m/" autocomplete="off">
     <button id="applyUrl" class="green" title="Navigate focused tab to this URL (Enter)">Go</button>
@@ -402,7 +400,7 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
   };
   const siteName = (site) => site === "football" ? "Football.com" :
     (site === "betano" ? "Betano" : "SportyBet");
-  const state = { accounts:[], panels:[], settings:{}, log:[], focusId:0, agentVisible:false, vps:{} };
+  const state = { accounts:[], panels:[], settings:{}, log:[], focusId:0, vps:{} };
   const renderKeys = { panels:"", accounts:"", log:"" };
   let addressPanelId = 0;
 
@@ -521,8 +519,6 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       if (document.activeElement !== $("profitCap")) $("profitCap").value = s.profitCap || "";
       $("autoClear").checked = !!s.autoRebet;
       $("rebet").checked = !!s.rebetEnabled;
-      $("toggleAgentTop").setAttribute("aria-pressed", String(!!state.agentVisible));
-      $("toggleAgentTop").innerHTML = state.agentVisible ? "Agent &#9666;" : "Agent &#9656;";
       return;
     }
 
@@ -544,11 +540,6 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       renderKeys.accounts = accountsKey;
     }
 
-    const agentBtn = $("toggleAgentTop");
-    if (agentBtn) {
-      agentBtn.setAttribute("aria-pressed", String(!!state.agentVisible));
-      agentBtn.innerHTML = state.agentVisible ? "Agent &#9666;" : "Agent &#9656;";
-    }
     if ($("proxyUrl")) {
       if (document.activeElement !== $("proxyUrl")) $("proxyUrl").value = s.proxyUrl || "";
       $("proxyStatus").textContent = s.proxyUrl
@@ -676,7 +667,6 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
     $("placeAll").onclick = () => post({cmd:"place_all"});
     $("cashoutAll").onclick = () => post({cmd:"cashout"});
     $("openAll").onclick = () => post({cmd:"open_all"});
-    $("toggleAgentTop").onclick = () => post({cmd:"toggle_agent"});
     $("addAccount").onclick = () => post({cmd:"focus_accounts"});
     $("autoLogin").onchange = e => post({cmd:"set_setting", key:"autoLogin", value:e.target.checked});
     $("autoClear").onchange = e => post({cmd:"set_setting", key:"autoRebet", value:e.target.checked});
@@ -806,7 +796,6 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
           `<div>${esc(c.utc)} UTC | ${c.disconnected ? "Disconnected" : "Connected"} | ${c.ok ? "PASS" : "FAIL"} | ${esc(c.detail)}</div>`
         ).join("") || "No checks yet.";
       }
-      state.agentVisible = !!m.agentVisible;
       if (m.focusId) state.focusId = m.focusId;
       else if (!state.focusId && state.panels.length) state.focusId = state.panels[0].panelId;
       if (VIEW === "side" && !state.focusId && state.panels.length) state.focusId = state.panels[0].panelId;

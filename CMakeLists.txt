@@ -17,9 +17,6 @@ include_directories(
 # Source files
 set(FEATHER_SOURCES
     src/main.cpp
-    src/Agent/AgentHost.cpp
-    src/Agent/AgentNetwork.cpp
-    src/Agent/AgentPairServer.cpp
     src/Extension/ExtensionLoader.cpp
     src/Sportly/SportlyWorkspace.cpp
     src/Storage/SqliteStore.cpp
