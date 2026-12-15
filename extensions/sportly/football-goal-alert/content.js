@@ -2280,8 +2280,22 @@
   // or orientation change, which used to strand it off-screen).
   function clampHudToViewport(h) {
     if (!h || !h.isConnected) return;
+    // Clamp any inline size first: a size saved on a larger window (or restored
+    // from storage) must never exceed the current viewport.
+    const maxW = Math.max(240, window.innerWidth - 20);
+    const maxH = Math.max(120, window.innerHeight - 20);
+    if (h.style.width) {
+      const w = parseInt(h.style.width, 10);
+      if (!isNaN(w)) h.style.setProperty("width", Math.max(240, Math.min(maxW, w)) + "px", "important");
+    }
+    if (h.style.height) {
+      const ht = parseInt(h.style.height, 10);
+      if (!isNaN(ht)) h.style.setProperty("height", Math.max(120, Math.min(maxH, ht)) + "px", "important");
+    }
     if (window.innerWidth <= 680 && !S._mobileDragged) {
       h.classList.remove("dragged");
+      h.style.removeProperty("width");
+      h.style.removeProperty("height");
       h.style.left = "";
       h.style.top = "";
       h.style.right = "";

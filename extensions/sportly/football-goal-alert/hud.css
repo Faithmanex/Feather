@@ -8,7 +8,9 @@
   min-width: 240px;
   max-width: calc(100vw - 28px);
   min-height: 120px;
-  max-height: calc(100vh - 40px);
+  /* Anchored 96px from the bottom: reserve that offset plus the top margin so
+     a tall HUD can never grow past the top edge of the viewport. */
+  max-height: calc(100vh - 110px);
   font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   font-size: 12px;
   color: #e6e9f2;
@@ -25,6 +27,8 @@
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 #fpc-hud * { box-sizing: border-box; }
+/* Dragged HUD is top/left anchored (clamped to >=0) and may use the full height. */
+#fpc-hud.dragged { max-height: calc(100vh - 20px); }
 
 @keyframes fpc-pulse-warning {
   0% {
