@@ -226,11 +226,12 @@ bool NormalizeProxy(const std::string& raw, std::string& out) {
     return true;
 }
 
-// Any Betano / Betanosports licensed locale is the same Kaizen platform and
-// should relay live clock/goal signals to SportyBet panels.
+// Any Betano / Betanosports licensed locale on the Kaizen platform relays live
+// clock/goal signals to SportyBet panels. betano.co.uk is a BVGroup white-label
+// with a different feed and markup, so it is deliberately not listed here.
 bool IsBetanoHost(const std::wstring& host) {
     static const wchar_t* kDomains[] = {
-        L"betano.ng", L"betano.com", L"betano.com.gh", L"betano.co.uk", L"betano.com.mx",
+        L"betano.ng", L"betano.com", L"betano.com.gh", L"betano.com.mx",
         L"betano.ca", L"betano.pt", L"betano.de", L"betano.co", L"betano.pe",
         L"betano.cz", L"betano.dk", L"betano.bg", L"betano.bet.br", L"betano.bet.ar",
         L"betano.bet", L"betano.be", L"betano.ro", L"betano.gr", L"betano.it",

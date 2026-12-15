@@ -19,7 +19,7 @@ assert.match(ui, /id="proxyUrl"/);
 assert.match(ui, /id="proxySave"/);
 assert.match(ui, /key:"proxyUrl", value:\$\("proxyUrl"\)\.value\.trim\(\)/);
 assert.match(ui, /id="betanoLocations"/);
-for (const domain of ['betano.ng', 'betano.com.gh', 'betano.co.uk', 'betano.ca', 'betano.pt', 'betano.de', 'betano.co', 'betano.pe', 'betano.cz', 'betano.dk', 'betano.bg', 'betano.bet.ar', 'betano.bet.br', 'betano.com.mx', 'ro.betano.com', 'ec.betano.com', 'betanosports.com', 'betanosports.be']) {
+for (const domain of ['betano.ng', 'betano.com.gh', 'betano.ca', 'betano.pt', 'betano.de', 'betano.co', 'betano.pe', 'betano.cz', 'betano.dk', 'betano.bg', 'betano.bet.ar', 'betano.bet.br', 'betano.com.mx', 'ro.betano.com', 'ec.betano.com', 'betanosports.com', 'betanosports.be']) {
   assert.ok(ui.includes(`https://www.${domain}/`) || ui.includes(`https://${domain}/`), `UI missing ${domain}`);
 }
 // betano.mx does not resolve (NXDOMAIN); the Mexican site is betano.com.mx.
@@ -35,5 +35,9 @@ for (const pkg of ['sportybet-fast-bet', 'football-goal-alert']) {
   const bg = read(`extensions/sportly/${pkg}/background.js`);
   assert.match(bg, /https:\/\/\*\.betanosports\.be\/\*/);
   assert.match(bg, /https:\/\/www\.betano\.com\.mx/);
+  // betano.co.uk is a BVGroup white-label: the Kaizen watcher cannot read it,
+  // so it must not be injected there and show a badge with no scores.
+  assert.ok(!matches.includes('betano.co.uk'), `${pkg} manifest still injects into betano.co.uk`);
+  assert.ok(!bg.includes('betano.co.uk'), `${pkg} background still targets betano.co.uk`);
 }
 console.log('Proxy config and Betano location mapping passed.');
