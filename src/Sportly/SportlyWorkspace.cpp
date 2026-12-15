@@ -230,7 +230,7 @@ bool NormalizeProxy(const std::string& raw, std::string& out) {
 // should relay live clock/goal signals to SportyBet panels.
 bool IsBetanoHost(const std::wstring& host) {
     static const wchar_t* kDomains[] = {
-        L"betano.ng", L"betano.com", L"betano.com.gh", L"betano.co.uk", L"betano.mx",
+        L"betano.ng", L"betano.com", L"betano.com.gh", L"betano.co.uk", L"betano.com.mx",
         L"betano.ca", L"betano.pt", L"betano.de", L"betano.co", L"betano.pe",
         L"betano.cz", L"betano.dk", L"betano.bg", L"betano.bet.br", L"betano.bet.ar",
         L"betano.bet", L"betano.be", L"betano.ro", L"betano.gr", L"betano.it",

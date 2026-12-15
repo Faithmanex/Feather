@@ -19,17 +19,21 @@ assert.match(ui, /id="proxyUrl"/);
 assert.match(ui, /id="proxySave"/);
 assert.match(ui, /key:"proxyUrl", value:\$\("proxyUrl"\)\.value\.trim\(\)/);
 assert.match(ui, /id="betanoLocations"/);
-for (const domain of ['betano.ng', 'betano.com.gh', 'betano.co.uk', 'betano.ca', 'betano.pt', 'betano.de', 'betano.co', 'betano.pe', 'betano.cz', 'betano.dk', 'betano.bg', 'betano.bet.ar', 'betano.bet.br', 'ro.betano.com', 'ec.betano.com', 'betanosports.com', 'betanosports.be']) {
+for (const domain of ['betano.ng', 'betano.com.gh', 'betano.co.uk', 'betano.ca', 'betano.pt', 'betano.de', 'betano.co', 'betano.pe', 'betano.cz', 'betano.dk', 'betano.bg', 'betano.bet.ar', 'betano.bet.br', 'betano.com.mx', 'ro.betano.com', 'ec.betano.com', 'betanosports.com', 'betanosports.be']) {
   assert.ok(ui.includes(`https://www.${domain}/`) || ui.includes(`https://${domain}/`), `UI missing ${domain}`);
 }
+// betano.mx does not resolve (NXDOMAIN); the Mexican site is betano.com.mx.
+assert.ok(!ui.includes('https://www.betano.mx/'), 'UI still lists the dead betano.mx domain');
 
 for (const pkg of ['sportybet-fast-bet', 'football-goal-alert']) {
   const manifest = JSON.parse(read(`extensions/sportly/${pkg}/manifest.json`));
   const matches = JSON.stringify(manifest);
-  for (const domain of ['betano.ng', 'betano.ca', 'betano.pt', 'betanosports.be', 'betano.com']) {
+  for (const domain of ['betano.ng', 'betano.ca', 'betano.pt', 'betanosports.be', 'betano.com', 'betano.com.mx']) {
     assert.ok(matches.includes(`https://*.${domain}/*`), `${pkg} manifest missing ${domain}`);
   }
+  assert.ok(!matches.includes('https://*.betano.mx/*'), `${pkg} manifest still lists dead betano.mx`);
   const bg = read(`extensions/sportly/${pkg}/background.js`);
   assert.match(bg, /https:\/\/\*\.betanosports\.be\/\*/);
+  assert.match(bg, /https:\/\/www\.betano\.com\.mx/);
 }
 console.log('Proxy config and Betano location mapping passed.');
