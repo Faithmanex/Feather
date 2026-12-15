@@ -134,8 +134,11 @@ locale you open, one country at a time.
 
 Not the same platform, do not promise scores:
 
-- `https://www.betano.co.uk/` — separate UK frontend (`/api/seo_entity`, no
-  Danae `app.*` bundle). Watcher behavior there is unverified.
+- `https://www.betano.co.uk/` — a BVGroup white-label (BV Gaming Limited,
+  Gibraltar), not Kaizen: `data-testid` + `bvs-*` classes and its own WebSocket
+  feed instead of the `data-qa` scoreboard and Danae feed. The installed watcher
+  loads but cannot arm there, so scores are not read. Supporting it needs a
+  separate UK adapter and a UK egress to test.
 - `https://www.betano.bet.br/` — from outside Brazil it redirects to the
   regulator page `brasilsembets.gov.br`; needs a Brazilian egress and may still
   be blocked.
