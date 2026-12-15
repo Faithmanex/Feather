@@ -345,19 +345,6 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
       </details>
     </section>
 
-    <details class="card fold" id="proxyCard">
-      <summary>Proxy</summary>
-      <div class="body">
-        <div id="proxyStatus" class="status">No proxy configured. Pages connect directly.</div>
-        <div class="acctForm">
-          <input id="proxyUrl" class="full" type="text" spellcheck="false" placeholder="socks5://host:port or http://host:port" aria-label="Proxy URL">
-          <div class="actions">
-            <button id="proxySave" class="green" title="Save proxy (applies after restarting Feather)">Save proxy</button>
-          </div>
-        </div>
-        <div class="hint">Applies to all panels after restarting Feather. No username/password in the URL.</div>
-      </div>
-    </details>
     <details class="card fold">
       <summary>Activity log</summary>
       <div class="body"><div class="log" id="log" aria-live="polite"></div></div>
@@ -540,12 +527,6 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       renderKeys.accounts = accountsKey;
     }
 
-    if ($("proxyUrl")) {
-      if (document.activeElement !== $("proxyUrl")) $("proxyUrl").value = s.proxyUrl || "";
-      $("proxyStatus").textContent = s.proxyUrl
-        ? "Saved proxy: " + s.proxyUrl + " — restart Feather to apply."
-        : "No proxy configured. Pages connect directly.";
-    }
     const log = (state.log || []).slice(-60).reverse();
     const logKey = log.join("\n");
     if (logKey !== renderKeys.log) {
@@ -714,9 +695,6 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       if ($("acctLabel").value.trim()) return;
       $("acctPhone").dataset.auto = "1";
     });
-    if ($("proxySave")) {
-      $("proxySave").onclick = () => post({cmd:"set_setting", key:"proxyUrl", value:$("proxyUrl").value.trim()});
-    }
   };
   function updateAccountFields() {
     const betano = $("acctSite").value === "betano";

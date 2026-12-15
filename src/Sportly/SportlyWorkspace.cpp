@@ -37,15 +37,6 @@ constexpr wchar_t kBrowserFlags[] =
     L"--disable-renderer-backgrounding "
     L"--disable-features=CalculateNativeWinOcclusion";
 
-std::wstring BrowserFlags(const std::wstring& proxyUrl = {}) {
-    std::wstring flags = kBrowserFlags;
-    if (!proxyUrl.empty()) {
-        flags += L" --proxy-server=" + proxyUrl;
-        flags += L" --proxy-bypass-list=127.0.0.1;localhost";
-    }
-    return flags;
-}
-
 std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
     int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
@@ -176,43 +167,6 @@ std::wstring NormalizeUrl(const std::wstring& raw) {
 
 std::wstring AccountUrl(const SportlyAccount& account) {
     return account.startUrl.empty() ? SiteUrl(account.site) : NormalizeUrl(account.startUrl);
-}
-
-// Chromium's --proxy-server accepts scheme://host:port (or bare host:port),
-// but not credentials embedded in the URL and not arbitrary text. Empty is
-// valid and clears the proxy.
-bool NormalizeProxy(const std::string& raw, std::string& out) {
-    size_t a = 0, b = raw.size();
-    while (a < b && isspace(static_cast<unsigned char>(raw[a]))) ++a;
-    while (b > a && isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
-    std::string v = raw.substr(a, b - a);
-    if (v.empty()) { out.clear(); return true; }
-    for (unsigned char c : v) {
-        if (c <= 0x20 || c == 0x7f || c == '@' || c == '"' || c == '\\' || c == '\'') return false;
-    }
-    std::string scheme = "http";
-    std::string rest = v;
-    auto sep = v.find("://");
-    if (sep != std::string::npos) {
-        scheme = v.substr(0, sep);
-        for (char& c : scheme) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-        rest = v.substr(sep + 3);
-    }
-    if (scheme != "http" && scheme != "https" && scheme != "socks4" && scheme != "socks5") return false;
-    if (rest.empty() || rest.find_first_of("/?#") != std::string::npos) return false;
-    auto colon = rest.rfind(':');
-    if (colon == std::string::npos || colon == 0 || colon + 1 >= rest.size()) return false;
-    const std::string host = rest.substr(0, colon);
-    const std::string port = rest.substr(colon + 1);
-    if (host.empty() || port.size() > 5) return false;
-    long portNumber = 0;
-    for (char c : port) {
-        if (c < '0' || c > '9') return false;
-        portNumber = portNumber * 10 + (c - '0');
-    }
-    if (portNumber < 1 || portNumber > 65535) return false;
-    out = scheme + "://" + rest;
-    return true;
 }
 
 // Any Betano / Betanosports licensed locale on the Kaizen platform relays live
@@ -387,20 +341,6 @@ bool SportlyWorkspace::Create() {
         try { return std::stod(v); } catch (...) { return def; }
     };
     m_settings.syncScroll = flag("sync_scroll", false);
-    if (m_store) {
-        std::string savedProxy = m_store->GetConfig("sportly_mv_proxy", "");
-        std::string cleanProxy;
-        if (!savedProxy.empty() && NormalizeProxy(savedProxy, cleanProxy))
-            m_settings.proxyUrl = Utf8ToWide(cleanProxy);
-    }
-    if (m_settings.proxyUrl.empty()) {
-        wchar_t envProxy[512]{};
-        if (GetEnvironmentVariableW(L"FEATHER_PROXY", envProxy, 512) > 0) {
-            std::string cleanProxy;
-            if (NormalizeProxy(WideToUtf8(envProxy), cleanProxy) && !cleanProxy.empty())
-                m_settings.proxyUrl = Utf8ToWide(cleanProxy);
-        }
-    }
     m_settings.directBet = flag("direct_bet", true);
     m_settings.autoLogin = flag("auto_login", true);
     m_settings.loadEngineExtension = flag("engine_ext", true);
@@ -584,9 +524,7 @@ void SportlyWorkspace::EnsureEnvironment() {
 
     auto options = Make<CoreWebView2EnvironmentOptions>();
     options->put_AreBrowserExtensionsEnabled(TRUE);
-    const std::wstring browserFlags = BrowserFlags(m_settings.proxyUrl);
-    options->put_AdditionalBrowserArguments(browserFlags.c_str());
-    if (!m_settings.proxyUrl.empty()) Log("SportlyWorkspace: WebView2 proxy enabled");
+    options->put_AdditionalBrowserArguments(kBrowserFlags);
 
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, panelsPath.c_str(), options.Get(),
@@ -919,7 +857,7 @@ void SportlyWorkspace::DeleteAccount(int64_t id) {
 
 void SportlyWorkspace::CleanupDeletedAccountProfiles() {
     // Only account-owned profiles with a strictly positive database ID qualify.
-    // Ad-hoc views, UI/Agent profiles and all saved accounts remain untouched.
+    // Ad-hoc views, UI profiles and all saved accounts remain untouched.
     const auto root = std::filesystem::path(m_dataRoot) / L"profiles" / L"EBWebView";
     std::error_code ec;
     if (!std::filesystem::exists(root, ec)) return;
@@ -1771,20 +1709,6 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         else if (k == "profitCap") { m_settings.profitCap = getNum("value", 0); any = true; }
         else if (k == "rebetEnabled") { m_settings.rebetEnabled = getBool("value", false); any = true; }
         else if (k == "resetIntervalMs") { m_settings.resetIntervalMs = static_cast<int>(getNum("value", 400)); any = true; }
-        else if (k == "proxyUrl" || k == "proxy") {
-            std::string cleanProxy;
-            if (!NormalizeProxy(WideToUtf8(getStr("value", L"")), cleanProxy)) {
-                AddLog(L"Proxy URL must be scheme://host:port (for example socks5://1.2.3.4:1080), without user/password.");
-                return;
-            }
-            m_settings.proxyUrl = Utf8ToWide(cleanProxy);
-            if (m_store) m_store->SetConfig("sportly_mv_proxy", cleanProxy);
-            AddLog(cleanProxy.empty()
-                       ? L"Proxy cleared. Restart Feather to apply."
-                       : L"Proxy saved. Restart Feather to apply.");
-            SendUiState();
-            return;
-        }
         if (!any) return;
 
         if (m_store) {
@@ -2099,7 +2023,6 @@ std::string SportlyWorkspace::BuildSettingsJson() {
     std::ostringstream ss;
     ss << std::fixed << std::setprecision(2);
     ss << "{\"syncScroll\":" << (m_settings.syncScroll ? "true" : "false")
-       << ",\"proxyUrl\":\"" << JsonEscape(WideToUtf8(m_settings.proxyUrl)) << "\""
        << ",\"directBet\":" << (m_settings.directBet ? "true" : "false")
        << ",\"autoLogin\":" << (m_settings.autoLogin ? "true" : "false")
        << ",\"loadEngineExtension\":" << (m_settings.loadEngineExtension ? "true" : "false")
