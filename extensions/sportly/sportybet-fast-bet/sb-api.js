@@ -440,16 +440,40 @@
   }
 
   function broadcastApiOrder(team, pick, stake) {
-    if (S.syncRole !== "master") return;
-    if (!S.syncClient || typeof S.syncClient.isConnected !== "function" || !S.syncClient.isConnected()) return;
+    if (S.syncRole !== "master") return false;
     const orderNonce = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-    S.syncClient.broadcastAction("API_ORDER", {
+    const payload = {
       team,
       pick: Array.isArray(pick) ? pick.map(p => ({ ...p })) : { ...pick },
       masterStake: stake,
       orderNonce
-    });
+    };
+    // Feather panels have separate browser profiles and no sync hub server,
+    // so the WebSocket hub alone never reaches follower panels there. Send
+    // through the Feather host relay first (panel-to-panel, works when the
+    // follower does not have the game page open because the payload carries
+    // the full selection), and also via the hub when one is connected.
+    // Followers deduplicate on orderNonce, so both transports firing is safe.
+    let sentNative = false;
+    try {
+      sentNative = !!(window.SportlyNativeRelay &&
+        typeof window.SportlyNativeRelay.sendSyncAction === "function" &&
+        window.SportlyNativeRelay.sendSyncAction({ action: "API_ORDER", payload, origin: "master" }));
+    } catch (_) {}
+    let sentHub = false;
+    try {
+      sentHub = !!(S.syncClient && typeof S.syncClient.isConnected === "function" &&
+        S.syncClient.isConnected() && S.syncClient.broadcastAction("API_ORDER", payload));
+    } catch (_) {}
+    if (sentNative || sentHub) {
+      log(`API: signal sent to follower panels (${[sentNative && "Feather relay", sentHub && "sync hub"].filter(Boolean).join(" + ")})`);
+    } else {
+      log("API: WARNING master signal NOT sent to followers - no Feather relay and sync hub not connected", "warn");
+      toast("Master signal not sent to followers", "warning");
+    }
+    return sentNative || sentHub;
   }
+  SB.broadcastApiOrder = broadcastApiOrder;
 
   SB.apiTransmitOrder = async function apiTransmitOrder(team, pick, stake, sess) {
     if (!sess || !sess.key || !sess.transId) {
@@ -601,6 +625,11 @@
           if (stake < (S.cfg.minStake > 0 ? S.cfg.minStake : 1)) stake = 0;
         }
         if (!stake) { log("API: stake n/a at odds " + odds); toast("Order not sent — stake unavailable", "warning"); return false; }
+        if (pageEventId() !== mainPick.eventId) { log("API: match changed during preparation - skipped"); toast("Order not sent — active game changed", "warning"); return false; }
+        // Signal followers as soon as the selection and stake are resolved.
+        // The master's own balance/session checks below must not block the
+        // followers, who check their own balance and session.
+        if (attempt === 0) broadcastApiOrder(team, pick, stake);
         if (S.balanceKnown && S.balance > 0 && S.balance < stake) {
           log("API: balance NGN" + S.balance.toFixed(2) + " < stake NGN" + stake + " - not sending");
           toast("Order not sent — balance below stake", "warning");
@@ -614,8 +643,6 @@
         }
 
         log("Sending: " + team.toUpperCase() + " · " + (Array.isArray(pick) ? "2 games" : pick.market) + " · NGN" + Number(stake).toFixed(2) + " @ " + odds.toFixed(2) + (attempt ? " · retry" : ""));
-        if (pageEventId() !== mainPick.eventId) { log("API: match changed during preparation - skipped"); toast("Order not sent — active game changed", "warning"); return false; }
-        if (attempt === 0) broadcastApiOrder(team, pick, stake);
         toast(`Sending ${Array.isArray(pick) ? "2-game" : "1-game"} ${team.toUpperCase()} order · NGN${Number(stake).toFixed(2)}`, "info");
         const submitAt = orderNow();
         let r;

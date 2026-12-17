@@ -78,7 +78,7 @@ bool ExtensionLoader::IsMV3Extension(const std::wstring& directoryPath) {
         return false;
     }
 
-    std::ifstream file(manifestPath, std::ios::binary);
+    std::ifstream file(manifestPath.c_str(), std::ios::binary);
     if (!file.is_open()) return false;
     std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     file.close();
@@ -136,7 +136,7 @@ std::wstring ExtensionLoader::ResolveSportlyExtension(const std::wstring& custom
 bool ExtensionLoader::LoadFromDirectory(const std::wstring& directoryPath) {
     std::wstring manifestPath = directoryPath + L"\\manifest.json";
 
-    std::ifstream file(manifestPath, std::ios::binary);
+    std::ifstream file(manifestPath.c_str(), std::ios::binary);
     if (!file.is_open()) return false;
 
     std::string jsonContent((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -190,7 +190,7 @@ bool ExtensionLoader::LoadFromDirectory(const std::wstring& directoryPath) {
     // Load blocklist if specified
     if (!m_manifest.blockDomainsFile.empty()) {
         std::wstring blocklistPath = directoryPath + L"\\" + std::wstring(m_manifest.blockDomainsFile.begin(), m_manifest.blockDomainsFile.end());
-        std::wifstream blFile(blocklistPath);
+        std::wifstream blFile(blocklistPath.c_str());
         if (blFile.is_open()) {
             std::wstring domain;
             while (std::getline(blFile, domain)) {
@@ -212,7 +212,7 @@ bool ExtensionLoader::LoadFromDirectory(const std::wstring& directoryPath) {
     std::wstring combinedScripts;
     for (const auto& relScript : m_manifest.scripts) {
         std::wstring scriptPath = directoryPath + L"\\" + std::wstring(relScript.begin(), relScript.end());
-        std::wifstream sFile(scriptPath);
+        std::wifstream sFile(scriptPath.c_str());
         if (sFile.is_open()) {
             std::wstring content((std::istreambuf_iterator<wchar_t>(sFile)), std::istreambuf_iterator<wchar_t>());
             combinedScripts += content;

@@ -1743,19 +1743,45 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
         std::string_view type;
         if (doc["type"].get_string().get(type) != simdjson::SUCCESS) return;
 
-        if (type == "fixture_signal") {
-            // Panels have separate profiles, so chrome.tabs cannot relay between them.
-            // Use the actual WebView URL, never a page-provided status URL.
-            auto siteHost = [](SportlyPanel* p, const std::wstring& domain) {
-                wil::unique_cotaskmem_string source;
-                if (!p->webView || FAILED(p->webView->get_Source(&source)) || !source) return false;
-                std::wstring url(source.get());
-                if (url.rfind(L"https://", 0) != 0) return false;
-                auto end = url.find_first_of(L"/:?#", 8);
-                auto host = url.substr(8, end == std::wstring::npos ? end : end - 8);
-                return host == domain || (host.size() > domain.size() &&
-                    host.ends_with(L"." + domain));
-            };
+        // Panels have separate profiles, so chrome.tabs cannot relay between them.
+        // Use the actual WebView URL, never a page-provided status URL.
+        auto siteHost = [](SportlyPanel* p, const std::wstring& domain) {
+            wil::unique_cotaskmem_string source;
+            if (!p || !p->webView || FAILED(p->webView->get_Source(&source)) || !source) return false;
+            std::wstring url(source.get());
+            if (url.rfind(L"https://", 0) != 0) return false;
+            auto end = url.find_first_of(L"/:?#", 8);
+            auto host = url.substr(8, end == std::wstring::npos ? end : end - 8);
+            return host == domain || (host.size() > domain.size() &&
+                host.ends_with(L"." + domain));
+        };
+
+        if (type == "sync_signal") {
+            // Master SportyBet panel -> follower SportyBet panels. There is
+            // no WebSocket sync hub inside Feather, so the master's API_ORDER
+            // must travel this relay or it never reaches the followers. The
+            // payload carries the full selection, so follower panels do not
+            // need the game page open. Only API_ORDER is relayed; DOM mirror
+            // actions still require the follower's game page.
+            if (json.size() > 65536) return;
+            if (!siteHost(panel, L"sportybet.com")) return;
+            simdjson::ondemand::object payload;
+            if (doc["payload"].get_object().get(payload) != simdjson::SUCCESS) return;
+            std::string_view action;
+            if (payload["action"].get_string().get(action) != simdjson::SUCCESS) return;
+            if (action != "API_ORDER") return;
+            simdjson::ondemand::object order;
+            if (payload["payload"].get_object().get(order) != simdjson::SUCCESS) return;
+            int relayed = 0;
+            for (auto& target : m_panels) {
+                if (target.get() != panel && siteHost(target.get(), L"sportybet.com")) {
+                    SendToPanel(target.get(), json);
+                    ++relayed;
+                }
+            }
+            AddLog(panel->label + L": API signal relayed to " +
+                   std::to_wstring(relayed) + L" follower panel(s)");
+        } else if (type == "fixture_signal") {
             bool betanoPanel = false;
             if (panel->webView) {
                 wil::unique_cotaskmem_string source;

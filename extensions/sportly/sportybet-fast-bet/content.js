@@ -90,6 +90,10 @@
   }
 
   async function onGoalAlert(msg) {
+    if (S.syncRole === "follower") {
+      log("goal: follower panel - waiting for master API signal");
+      return;
+    }
     if (!window.SportlyAuth || !window.SportlyAuth.isLoggedIn()) {
       log("[AUTH REQUIRED] Bet automation disabled - user not authenticated.");
       return;
@@ -260,6 +264,10 @@
   }
 
   async function onOddsLockAlert(msg) {
+    if (S.syncRole === "follower") {
+      log("odds lock: follower panel - waiting for master API signal");
+      return;
+    }
     const id = (msg && msg.id) || "";
     const tag = id ? ` [lk ${id}]` : "";
     const label = `🔒 ODDS LOCKED on Betano${msg && msg.match ? " — " + msg.match : ""}`;
@@ -788,6 +796,14 @@
     try {
       (window.SportlyNativeRelay || chrome.runtime.onMessage).addListener((msg) => {
         if (!msg || typeof msg !== "object") return;
+        if (msg.type === "SYNC_ACTION") {
+          // Master API signal relayed directly panel-to-panel. No fixture
+          // check and no game page required: apiFollowerOrder acts on the
+          // selection in the payload. handleFollowerSyncAction itself
+          // ignores this unless this panel is set to Follower.
+          handleFollowerSyncAction({ action: msg.action, payload: msg.payload, origin: msg.origin || "master panel" });
+          return;
+        }
         if (msg.nativeRelay) {
           // Re-read after SPA navigation; never use a previous fixture's names.
           S._localTeams = null;

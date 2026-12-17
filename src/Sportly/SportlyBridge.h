@@ -22,11 +22,18 @@ constexpr wchar_t kSportlyBridgePart1[] = LR"JS((function () {
     } else if (ev.data.source === "sportly-native-send" &&
                /(^|\.)betano\.(ng|com)$/.test(location.hostname)) {
       post({ type: "fixture_signal", payload: ev.data.payload });
+    } else if (ev.data.source === "sportly-native-sync-send" &&
+               /(^|\.)sportybet\.com$/.test(location.hostname)) {
+      // Master panel -> host -> follower panels (API_ORDER). The host
+      // re-checks the panel URL and action before relaying.
+      post({ type: "sync_signal", payload: ev.data.payload });
     }
   });
   if (H) H.addEventListener("message", function (ev) {
     if (ev.data && ev.data.type === "fixture_signal") {
       window.postMessage({ source: "sportly-native-receive", payload: ev.data.payload }, location.origin);
+    } else if (ev.data && ev.data.type === "sync_signal") {
+      window.postMessage({ source: "sportly-native-sync-receive", payload: ev.data.payload }, location.origin);
     }
   });
   var bigToastEl = null;
