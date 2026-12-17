@@ -63,8 +63,10 @@ assert(syncPacket, "host received sync_signal from master panel");
 assert.equal(syncPacket.payload.action, "API_ORDER");
 assert.equal(syncPacket.payload.payload.pick.eventId, "sr:match:1234567");
 
-// Non-API actions are not relayed panel-to-panel (DOM mirrors need the page).
-assert.equal(master.window.SportlyNativeRelay.sendSyncAction({ action: "ATTACK", payload: {} }), false);
+// Whitelisted sync actions relay panel-to-panel; anything else is refused.
+assert.equal(master.window.SportlyNativeRelay.sendSyncAction({ action: "ATTACK", payload: {} }), true);
+assert.equal(master.window.SportlyNativeRelay.sendSyncAction({ action: "PLACE_BET_NOW", payload: {} }), false);
+assert.equal(master.window.SportlyNativeRelay.sendSyncAction({ action: "API_ORDER" }), false, "payload required");
 
 // 2) Follower panel (SportyBet home, NO game page) receives it as SYNC_ACTION,
 //    bypassing the fixture-name filter that drops goal signals there.
@@ -76,13 +78,16 @@ assert.equal(syncAction.action, "API_ORDER");
 assert.equal(syncAction.payload.pick.outcomeId, "home");
 assert.equal(syncAction.payload.masterStake, 12);
 
-// 3) Host (C++) relays only API_ORDER, only from/to SportyBet panels.
+// 3) Host (C++) relays whitelisted actions, same-platform panels only.
 const cpp = fs.readFileSync(path.join(ROOT, "src/Sportly/SportlyWorkspace.cpp"), "utf8");
 assert(cpp.includes('type == "sync_signal"'), "host handles sync_signal");
-assert(cpp.includes('action != "API_ORDER"'), "host relays API_ORDER only");
-assert(cpp.includes('siteHost(panel, L"sportybet.com")'), "host checks sender is a SportyBet panel");
-assert(cpp.includes('target.get() != panel && siteHost(target.get(), L"sportybet.com")'),
-  "host relays to the other SportyBet panels");
+assert(cpp.includes("kSyncActions") && cpp.includes('"API_ORDER"') && cpp.includes('"TELEMETRY"'),
+  "host whitelists sync actions");
+assert(cpp.includes('siteHost(panel, L"sportybet.com")'), "host checks sender platform");
+assert(cpp.includes('siteHost(panel, L"football.com")'), "host accepts football.com senders");
+assert(cpp.includes('target.get() != panel && siteHost(target.get(), domain)'),
+  "host relays only to other panels on the same platform domain");
+assert(cpp.includes("json.size() > 65536"), "host keeps the 64KB cap");
 
 // 4) content.js routes SYNC_ACTION to the follower handler before the
 //    fixture filter, and followers do not self-order on raw goal/lock signals.

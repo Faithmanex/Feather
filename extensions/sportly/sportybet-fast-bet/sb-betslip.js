@@ -538,8 +538,8 @@
       if (stale(token)) return;
       S.stage = "dangerous";
       log(`stake=${stake}  win=${(odds * stake).toFixed(2)}  profit=${((odds - 1) * stake).toFixed(2)} (cap=${S.cfg.targetProfit})  READY`);
-      if (S.syncRole === "follower" && S.syncClient) {
-        S.syncClient.sendTelemetry({
+      if (S.syncRole === "follower") {
+        SB.sendSyncTelemetry({
           action: "ATTACK",
           status: "ARMED",
           odds,
@@ -669,8 +669,8 @@
         else if (blocker) log("site blocked the request (already being processed) — not placed");
         else if (stillAccept) log("confirm closed with Accept Changes pending — not placed");
         else log("confirm modal closed (check Open Bets)");
-        if (S.syncRole === "follower" && S.syncClient) {
-          S.syncClient.sendTelemetry({
+        if (S.syncRole === "follower") {
+          SB.sendSyncTelemetry({
             action: "CONFIRM",
             status: placedOk ? "PLACED" : "FAILED",
             placed: placedOk,
@@ -682,8 +682,8 @@
         if (!internal && placedOk) await SB.postSettlementFlow(placedTeam);
       } else {
         log("modal still open — confirm may have failed");
-        if (S.syncRole === "follower" && S.syncClient) {
-          S.syncClient.sendTelemetry({
+        if (S.syncRole === "follower") {
+          SB.sendSyncTelemetry({
             action: "CONFIRM",
             status: "FAILED",
             placed: false,

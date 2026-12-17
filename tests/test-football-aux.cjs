@@ -12,7 +12,7 @@ function section(start, end) {
 const ticketCode = section('  function orderTicket(team, pick, stake)', '  function pageEventId()');
 const eventCode = section('  async function apiEvent(eventId', '  async function apiSelection(team)');
 const auxCode = section('  async function apiAuxSelection(desc)', '  function savedAuxPick()');
-const orderCode = section('  async function apiOrder(team)', '  // ---------- Keyboard hotkeys ----------');
+const orderCode = section('  function apiPickValid(pick)', '  // ---------- Keyboard hotkeys ----------');
 const speedCode = section('  const orderNow = () =>', '  async function apiOrder(team)');
 
 const main = { eventId: 'sr:match:1111111', product: 1, sport: 'sr:sport:1', marketId: '8', outcomeId: 'home', odds: '3.00', market: '1st Goal', outcome: 'Home' };
@@ -30,7 +30,7 @@ function baseContext() {
     apiSelection: async () => main, savedAuxPick: async () => ({ eventId: aux.eventId }),
     apiAuxSelection: async () => aux, apiSession: async () => ({ key: new Uint8Array(16), transId: 'test' }),
     apiEncrypt: async (_key, plain) => plain, apiDecrypt: async () => { throw Error('plain mock'); },
-    observeOrderLatency() {}, setTimeout() {},
+    observeOrderLatency() {}, setTimeout() {}, sendSyncTelemetry() {}, makeSyncNonce: () => 'test-nonce', sendNativeSync: () => false,
     fetch: async (_url, init) => { ctx.fetchBodies.push(JSON.parse(init.body)); return { text: async () => JSON.stringify({ bizCode: 10000, data: { orderId: 'mock' } }) }; }
   };
   ctx.log = message => ctx.logs.push(message);

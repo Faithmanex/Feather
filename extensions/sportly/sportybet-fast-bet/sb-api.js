@@ -435,8 +435,9 @@
   }
 
   function reportApiFollower(status, extra) {
-    if (!S.syncClient || typeof S.syncClient.isConnected !== "function" || !S.syncClient.isConnected()) return;
-    S.syncClient.sendTelemetry({ action: "API_ORDER", status, balance: S.balance, ...(extra || {}) });
+    const data = { action: "API_ORDER", status, balance: S.balance, ...(extra || {}) };
+    if (typeof SB.sendSyncTelemetry === "function") { SB.sendSyncTelemetry(data); return; }
+    if (S.syncClient && S.syncClient.isConnected()) S.syncClient.sendTelemetry(data);
   }
 
   function broadcastApiOrder(team, pick, stake) {
@@ -446,7 +447,8 @@
       team,
       pick: Array.isArray(pick) ? pick.map(p => ({ ...p })) : { ...pick },
       masterStake: stake,
-      orderNonce
+      orderNonce,
+      _syncNonce: orderNonce
     };
     // Feather panels have separate browser profiles and no sync hub server,
     // so the WebSocket hub alone never reaches follower panels there. Send

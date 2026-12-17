@@ -1,6 +1,6 @@
-const fs = require('fs'), vm = require('vm'), assert = require('assert');
-const root = 'C:/Users/DELL XPS 9360/Desktop/Sportly';
-const helper = fs.readFileSync(root + (process.argv.includes('--built') ? '/dist/sportybet-fast-bet/unpacked/native-relay.js' : '/sportybet-fast-bet/native-relay.js'),'utf8');
+const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path');
+const root = path.join(__dirname, '..', 'extensions', 'sportly');
+const helper = fs.readFileSync(path.join(root, 'sportybet-fast-bet', 'native-relay.js'),'utf8');
 function context(hostname) {
  const handlers = [], runtime = [], outgoing = [];
  const window = { addEventListener: (type, fn) => handlers.push(fn), postMessage(data) { handlers.forEach(fn => fn({ source: window, data })); } };
@@ -18,10 +18,10 @@ betano.window.addEventListener('message', e => {
 });
 let goals=0, locks=0;
 const S = {};
-const content = fs.readFileSync(root+'/sportybet-fast-bet/content.js','utf8');
+const content = fs.readFileSync(path.join(root, 'sportybet-fast-bet', 'content.js'),'utf8');
 const start = content.indexOf('  // ---------- bet365 & Betano goal bridges');
 const end = content.indexOf('  // ---------- boot',start);
-Object.assign(sporty.ctx,{onSporty:true,S,localTeamNames:()=>['PAOK','Partizan'],teamEq:(a,b)=>a===b,log:()=>{},onGoalAlert:()=>goals++,onOddsLockAlert:()=>locks++});
+Object.assign(sporty.ctx,{onSporty:true,S,localTeamNames:()=>['PAOK','Partizan'],teamEq:(a,b)=>a===b,log:()=>{},onGoalAlert:()=>goals++,onOddsLockAlert:()=>locks++,handleSyncConfig:()=>{},handleSyncTelemetry:()=>{},handleFollowerSyncAction:()=>{}});
 vm.runInNewContext(content.slice(start,end),sporty.ctx);
 betano.window.SportlyNativeRelay.sendMessage(packet);
 assert.equal(S.sourceClock.timer,'18:52');
@@ -35,7 +35,6 @@ assert.equal(goals,2,'swapped teams match');
 betano.window.SportlyNativeRelay.sendMessage({...packet,type:'BETANO_ODDS_LOCK'});
 assert.equal(locks,1);
 console.log('PASS: normal Chrome fallback, cross-profile clock/goal/lock, duplicate avoidance, wrong-game rejection, swapped teams');
-const path = require('path');
 const bridge = fs.readFileSync(path.join(__dirname, '../src/Sportly/SportlyBridge.h'),'utf8');
 const begin = bridge.indexOf('(function () {');
 const endBridge = bridge.indexOf('  var bigToastEl = null;',begin);

@@ -86,3 +86,24 @@ not identify its cause. DOM submit mode is blocked while an aux pick is active.
   `.ovm-ScorePill`, `[class*="TeamName"]`, `[class*="InPlayTimer"]`); the badge
   has a fallback selector field in case bet365's class names change.
 - This tool drives **real bets with real money**. Use at your own risk.
+
+## Master / follower sync in Feather
+
+Panels can follow a master panel. Set one panel's sync role to **Master**
+(with the game page open) and the others to **Follower**. The master sends
+its sync actions — API order, strike/attack/confirm/reset, mirrored page
+actions, settings (CONFIG) — directly panel-to-panel through the Feather
+host relay (the WebSocket sync hub is also used when one is connected;
+followers dedupe, so an action never executes twice). Follower status and
+order results (telemetry) travel back the same way.
+
+For an **API order** the follower does **not** need the game page open: the
+master's signal carries the full selection (event/market/outcome/odds), and
+the follower places it with its own stake scaling, balance and session
+checks. The follower panel only needs a football.com page where it is
+logged into the follower account. Roles must be set explicitly — panels
+start as independent and ignore sync signals until set to Master/Follower.
+Followers never self-order on raw goal/odds-lock signals; they wait for the
+master's API signal, so there is no double bet. Betano goal/clock/odds-lock
+signals are relayed to football.com panels too, filtered to the fixture
+each panel is showing.

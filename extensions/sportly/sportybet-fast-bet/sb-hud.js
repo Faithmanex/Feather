@@ -401,6 +401,55 @@
     return el;
   };
 
+
+  // ---------- Dual-transport sync (Feather host relay + WebSocket hub) ----
+  // Inside Feather there is no sync hub, so master/follower traffic must
+  // travel panel-to-panel through the host relay; in plain Chrome the hub
+  // carries it. Send on both when both exist and dedupe on _syncNonce at
+  // the receiver, so dual delivery can never double-execute an action.
+  function makeSyncNonce() {
+    return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
+  SB.makeSyncNonce = makeSyncNonce;
+
+  function sendNativeSync(action, payload, origin) {
+    try {
+      return !!(window.SportlyNativeRelay &&
+        typeof window.SportlyNativeRelay.sendSyncAction === "function" &&
+        window.SportlyNativeRelay.sendSyncAction({ action, payload, origin: origin || "master" }));
+    } catch (_) { return false; }
+  }
+  SB.sendNativeSync = sendNativeSync;
+
+  function syncNonceSeen(store, nonce) {
+    if (!nonce) return false;
+    const seen = S[store] = S[store] || [];
+    if (seen.indexOf(nonce) >= 0) return true;
+    seen.push(nonce);
+    if (seen.length > 200) seen.splice(0, seen.length - 200);
+    return false;
+  }
+  SB.syncNonceSeen = syncNonceSeen;
+
+  function syncInstanceId() {
+    if (S.syncClient && S.syncClient.instanceId) return S.syncClient.instanceId;
+    if (!S._syncInstanceId) S._syncInstanceId = "inst-" + makeSyncNonce();
+    return S._syncInstanceId;
+  }
+  SB.syncInstanceId = syncInstanceId;
+
+  // Follower -> master status. Native relay first, hub too when connected;
+  // the master dedupes on _syncNonce.
+  SB.sendSyncTelemetry = function sendSyncTelemetry(data) {
+    const payload = { ...(data || {}), instanceId: syncInstanceId(), _syncNonce: makeSyncNonce() };
+    const sentNative = sendNativeSync("TELEMETRY", payload, "follower");
+    let sentHub = false;
+    try {
+      sentHub = !!(S.syncClient && S.syncClient.isConnected() && S.syncClient.sendTelemetry(payload));
+    } catch (_) {}
+    return sentNative || sentHub;
+  };
+
   let cfgBroadcastTimer = null;
   let cfgBroadcastAt = 0;
 
@@ -412,13 +461,19 @@
   SB.mirrorSnapshot = mirrorSnapshot;
 
   function queueConfigBroadcast(immediate) {
-    if (!S.syncClient || S.syncRole !== "master" || !S.syncClient.isConnected()) return;
+    if (S.syncRole !== "master") return;
     if (cfgBroadcastTimer) clearTimeout(cfgBroadcastTimer);
     const wait = immediate ? 0 : Math.max(0, 120 - (Date.now() - cfgBroadcastAt));
     cfgBroadcastTimer = setTimeout(() => {
       cfgBroadcastTimer = null;
       cfgBroadcastAt = Date.now();
-      if (S.syncClient) S.syncClient.broadcastConfig(mirrorSnapshot());
+      const config = { ...mirrorSnapshot(), _syncNonce: makeSyncNonce() };
+      const sentNative = sendNativeSync("CONFIG", config, "master");
+      let sentHub = false;
+      try {
+        sentHub = !!(S.syncClient && S.syncClient.isConnected() && S.syncClient.broadcastConfig(config));
+      } catch (_) {}
+      if (!sentNative && !sentHub) log("[Multi-Sync] config NOT sent to followers - no Feather relay and sync hub not connected", "warn");
     }, wait);
   }
   SB.queueConfigBroadcast = queueConfigBroadcast;
@@ -461,7 +516,8 @@
   SB.applyCfgToHud = applyCfgToHud;
 
   function handleSyncConfig(msg) {
-    if (!msg || !msg.config || S.syncRole === "master") return;
+    if (!msg || !msg.config || S.syncRole !== "follower") return;
+    if (syncNonceSeen("_configSeenNonces", msg.config._syncNonce)) return;
     const incoming = msg.config;
     if (!incoming.cfg || typeof incoming.cfg !== "object") return;
 
@@ -1265,7 +1321,8 @@
   };
 
   SB.handleSyncTelemetry = function handleSyncTelemetry(msg) {
-    if (!msg || !msg.instanceId) return;
+    if (!msg || !msg.instanceId || S.syncRole !== "master") return;
+    if (syncNonceSeen("_telemetrySeenNonces", msg._syncNonce)) return;
     const existing = S.syncFollowersState.get(msg.instanceId) || {};
     const slowAccount = msg.status === "SLOW" ? true : msg.status === "NORMAL" ? false : !!existing.slowAccount;
     S.syncFollowersState.set(msg.instanceId, { ...existing, ...msg, slowAccount, lastStatus: msg.status, lastStake: msg.stake, lastOdds: msg.odds });
@@ -1295,20 +1352,33 @@
   };
 
   SB.broadcastSyncAction = function broadcastSyncAction(action, payload = {}) {
-    if (S.syncRole !== "master" || !S.syncClient || !S.syncClient.isConnected()) return;
+    if (S.syncRole !== "master") return false;
     if (action === "RESET") { S._mirrorLastSelection = null; S._mirrorLastStake = 0; }
-    S.syncClient.broadcastAction(action, {
+    const full = {
       marketTitle: S.cfg.marketTitle,
       marketKey: S.cfg.marketKey,
       masterStake: S.stake,
       odds: S.odds,
-      ...payload
-    });
+      ...payload,
+      _syncNonce: makeSyncNonce()
+    };
+    const sentNative = sendNativeSync(action, full, "master");
+    let sentHub = false;
+    try {
+      sentHub = !!(S.syncClient && S.syncClient.isConnected() && S.syncClient.broadcastAction(action, full));
+    } catch (_) {}
+    if (!sentNative && !sentHub) {
+      log(`[Multi-Sync] WARNING master ${action} signal NOT sent to followers - no Feather relay and sync hub not connected`, "warn");
+      if (typeof SB.toast === "function") SB.toast(`Master ${action} signal not sent to followers`, "warning");
+    }
+    return sentNative || sentHub;
   };
 
   // ---------- Master: capture real page interactions ----------
   function mirrorCaptureEnabled() {
-    return S.syncRole === "master" && S.mirrorActions === true && !!S.syncClient && S.syncClient.isConnected();
+    return S.syncRole === "master" && S.mirrorActions === true &&
+      (!!(window.SportlyNativeRelay && window.SportlyNativeRelay.isNative && window.SportlyNativeRelay.isNative()) ||
+       !!(S.syncClient && S.syncClient.isConnected()));
   }
 
   function mirrorStakeNow() {
@@ -1458,15 +1528,13 @@
   function reportMirrorFailure(action, reason) {
     const detail = String(reason || "unknown");
     log(`[Mirror] ${action} FAILED: ${detail}`);
-    if (S.syncClient && S.syncClient.isConnected && S.syncClient.isConnected()) {
-      S.syncClient.sendTelemetry({
-        action,
-        status: "FAILED",
-        placed: false,
-        error: detail,
-        balance: S.balance
-      });
-    }
+    SB.sendSyncTelemetry({
+      action,
+      status: "FAILED",
+      placed: false,
+      error: detail,
+      balance: S.balance
+    });
   }
 
   function mirrorFindCard(key, title) {
@@ -1577,7 +1645,7 @@
     const r = resolveOutcomeBtns(card);
     S.team = r.homeBtn === btn ? "home" : (r.awayBtn === btn ? "away" : null);
     SB.renderHud();
-    if (S.syncClient) S.syncClient.sendTelemetry({ action: "MIRROR_SELECT", status: "SELECTED", odds: S.odds, balance: S.balance });
+    SB.sendSyncTelemetry({ action: "MIRROR_SELECT", status: "SELECTED", odds: S.odds, balance: S.balance });
     return true;
   }
 
@@ -1612,15 +1680,18 @@
     try {
       const act = packet.action;
       const p = packet.payload || {};
+      // Dual transport (Feather relay + hub) must execute exactly once.
+      if (syncNonceSeen("_syncSeenNonces", p._syncNonce)) {
+        log(`[Sync Follower] duplicate ${act} signal ignored`);
+        return;
+      }
       log(`[Sync Follower] Executing ${act} from ${packet.origin || "master"}`);
 
       if (act === "RESET") {
         mirrorGen++;
         S.epoch++;
         cancelFlow(false);
-        if (S.syncClient) {
-          S.syncClient.sendTelemetry({ action: "RESET", status: "RESET_OK" });
-        }
+        SB.sendSyncTelemetry({ action: "RESET", status: "RESET_OK" });
         return;
       }
 
@@ -1652,8 +1723,8 @@
           if (!confirmModalOpen()) await waitUntil(() => confirmModalOpen(), 1500, 50);
           if (!confirmModalOpen()) {
             reportMirrorFailure("PLACE", "confirm sheet did not open");
-          } else if (S.syncClient) {
-            S.syncClient.sendTelemetry({ action: "PLACE", status: "STAGED", stake: S.stake, balance: S.balance });
+          } else {
+            SB.sendSyncTelemetry({ action: "PLACE", status: "STAGED", stake: S.stake, balance: S.balance });
           }
         }, "PLACE");
         return;

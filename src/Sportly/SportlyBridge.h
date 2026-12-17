@@ -23,8 +23,9 @@ constexpr wchar_t kSportlyBridgePart1[] = LR"JS((function () {
                /(^|\.)betano\.(ng|com)$/.test(location.hostname)) {
       post({ type: "fixture_signal", payload: ev.data.payload });
     } else if (ev.data.source === "sportly-native-sync-send" &&
-               /(^|\.)sportybet\.com$/.test(location.hostname)) {
-      // Master panel -> host -> follower panels (API_ORDER). The host
+               /(^|\.)(sportybet|football)\.com$/.test(location.hostname)) {
+      // Master panel -> host -> follower panels on the same platform
+      // (API_ORDER and the other whitelisted sync actions). The host
       // re-checks the panel URL and action before relaying.
       post({ type: "sync_signal", payload: ev.data.payload });
     }

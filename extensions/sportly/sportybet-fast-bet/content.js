@@ -797,11 +797,13 @@
       (window.SportlyNativeRelay || chrome.runtime.onMessage).addListener((msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "SYNC_ACTION") {
-          // Master API signal relayed directly panel-to-panel. No fixture
-          // check and no game page required: apiFollowerOrder acts on the
-          // selection in the payload. handleFollowerSyncAction itself
-          // ignores this unless this panel is set to Follower.
-          handleFollowerSyncAction({ action: msg.action, payload: msg.payload, origin: msg.origin || "master panel" });
+          // Sync signal relayed directly panel-to-panel. No fixture check
+          // and no game page required: an API_ORDER payload carries the
+          // full selection. Each handler enforces its own role (CONFIG ->
+          // follower, TELEMETRY -> master, actions -> follower).
+          if (msg.action === "CONFIG") handleSyncConfig({ config: msg.payload, origin: msg.origin || "master panel" });
+          else if (msg.action === "TELEMETRY") handleSyncTelemetry(msg.payload);
+          else handleFollowerSyncAction({ action: msg.action, payload: msg.payload, origin: msg.origin || "master panel" });
           return;
         }
         if (msg.nativeRelay) {

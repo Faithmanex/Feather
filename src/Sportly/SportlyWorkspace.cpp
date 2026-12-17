@@ -1757,30 +1757,45 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
         };
 
         if (type == "sync_signal") {
-            // Master SportyBet panel -> follower SportyBet panels. There is
-            // no WebSocket sync hub inside Feather, so the master's API_ORDER
-            // must travel this relay or it never reaches the followers. The
-            // payload carries the full selection, so follower panels do not
-            // need the game page open. Only API_ORDER is relayed; DOM mirror
-            // actions still require the follower's game page.
+            // Master panel -> follower panels on the SAME platform
+            // (SportyBet -> SportyBet, football.com -> football.com). There
+            // is no WebSocket sync hub inside Feather, so master sync
+            // actions must travel this relay or they never reach the
+            // followers. An API_ORDER payload carries the full selection,
+            // so follower panels do not need the game page open. Only the
+            // whitelisted sync actions are relayed.
             if (json.size() > 65536) return;
-            if (!siteHost(panel, L"sportybet.com")) return;
+            const bool fromSporty = siteHost(panel, L"sportybet.com");
+            const bool fromFootball = !fromSporty && siteHost(panel, L"football.com");
+            if (!fromSporty && !fromFootball) return;
+            const std::wstring domain = fromSporty ? L"sportybet.com" : L"football.com";
             simdjson::ondemand::object payload;
             if (doc["payload"].get_object().get(payload) != simdjson::SUCCESS) return;
             std::string_view action;
             if (payload["action"].get_string().get(action) != simdjson::SUCCESS) return;
-            if (action != "API_ORDER") return;
+            static const char* const kSyncActions[] = {
+                "API_ORDER", "STRIKE", "ATTACK", "DANGEROUS", "CONFIRM",
+                "RESET", "SELECT_OUTCOME", "DESELECT_OUTCOME", "STAKE",
+                "PLACE", "MIRROR_CONFIRM", "CONFIRM_CANCEL", "BIND_MARKET",
+                "CONFIG", "TELEMETRY"
+            };
+            bool allowed = false;
+            for (const char* known : kSyncActions) {
+                if (action == known) { allowed = true; break; }
+            }
+            if (!allowed) return;
             simdjson::ondemand::object order;
             if (payload["payload"].get_object().get(order) != simdjson::SUCCESS) return;
             int relayed = 0;
             for (auto& target : m_panels) {
-                if (target.get() != panel && siteHost(target.get(), L"sportybet.com")) {
+                if (target.get() != panel && siteHost(target.get(), domain)) {
                     SendToPanel(target.get(), json);
                     ++relayed;
                 }
             }
-            AddLog(panel->label + L": API signal relayed to " +
-                   std::to_wstring(relayed) + L" follower panel(s)");
+            AddLog(panel->label + L": " + Utf8ToWide(std::string(action)) +
+                   L" signal relayed to " + std::to_wstring(relayed) +
+                   L" " + domain + L" panel(s)");
         } else if (type == "fixture_signal") {
             bool betanoPanel = false;
             if (panel->webView) {
@@ -1799,8 +1814,12 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
             std::string_view signal;
             if (payload["type"].get_string().get(signal) != simdjson::SUCCESS) return;
             if (signal != "BETANO_GOAL" && signal != "BETANO_CLOCK" && signal != "BETANO_ODDS_LOCK") return;
+            // Betano goal/clock/odds-lock signals go to both platforms:
+            // SportyBet and football.com panels each filter by fixture.
             for (auto& target : m_panels) {
-                if (target.get() != panel && siteHost(target.get(), L"sportybet.com")) {
+                if (target.get() != panel &&
+                    (siteHost(target.get(), L"sportybet.com") ||
+                     siteHost(target.get(), L"football.com"))) {
                     SendToPanel(target.get(), json);
                 }
             }

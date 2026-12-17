@@ -54,7 +54,8 @@
     rebetSelector: "",    // optional CSS selector for the Rebet button
     activityEnabled: false,// periodic harmless select+reset so the page never goes stale
     activityMs: 120000,   // keep-alive interval (ms); 2 minutes
-    apiDirect: true       // submit via /api/ng/orders/order by default (no DOM clicks, no confirm sheet)
+    apiDirect: true,      // submit via /api/ng/orders/order by default (no DOM clicks, no confirm sheet)
+    auxFallbackSingle: false // if the saved aux leg can't be re-quoted, send the active game alone instead of not sending
   };
 
   // ---------- State ----------
@@ -1062,8 +1063,8 @@
       log(`stake=${stake}  win=${potentialWin}  profit=${netProfit} (cap=${S.cfg.targetProfit})  READY`);
       if (S.syncRole === "master" && !internal) {
         broadcastSyncAction("ATTACK", { team, masterStake: S.stake });
-      } else if (S.syncRole === "follower" && S.syncClient) {
-        S.syncClient.sendTelemetry({
+      } else if (S.syncRole === "follower") {
+        sendSyncTelemetry({
           action: "ATTACK",
           status: "ARMED",
           odds,
@@ -1180,8 +1181,8 @@
         if (win) log("BET SUCCESSFUL ✓");
         else log("modal closed (check Open Bets)");
         if (S.syncRole === "master" && !internal) broadcastSyncAction("CONFIRM");
-        if (S.syncRole === "follower" && S.syncClient) {
-          S.syncClient.sendTelemetry({
+        if (S.syncRole === "follower") {
+          sendSyncTelemetry({
             action: "CONFIRM",
             status: win ? "PLACED" : "FAILED",
             placed: win,
@@ -1193,8 +1194,8 @@
         if (!internal) postSettlementFlow(S.tabRole || "home");
       } else {
         log("modal still open — confirm may have failed");
-        if (S.syncRole === "follower" && S.syncClient) {
-          S.syncClient.sendTelemetry({
+        if (S.syncRole === "follower") {
+          sendSyncTelemetry({
             action: "CONFIRM",
             status: "FAILED",
             placed: false,
@@ -2126,12 +2127,32 @@
     renderHud();
   }
 
+  // Reserve a real signal before the first async step, including
+  // failed/uncertain orders. The same goal can arrive via the Feather host
+  // relay AND the background worker; it must only ever act once.
+  const recentGoalSignals = new Map();
+  function duplicateGoalSignal(msg) {
+    if (!msg || !msg.score || !msg.home || !msg.away || /sim/i.test(msg.source || "")) return false;
+    const now = Date.now();
+    for (const [key, at] of recentGoalSignals) if (now - at > 60000) recentGoalSignals.delete(key);
+    const norm = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const key = JSON.stringify([location.pathname, norm(msg.home), norm(msg.away), msg.score]);
+    if (recentGoalSignals.has(key)) return true;
+    recentGoalSignals.set(key, now);
+    return false;
+  }
+
   async function onGoalAlert(msg) {
+    if (S.syncRole === "follower") {
+      log("goal: follower panel - waiting for master API signal");
+      return;
+    }
     if (!window.SportlyAuth || !window.SportlyAuth.isLoggedIn()) {
       log("[AUTH REQUIRED] Bet automation disabled - user not authenticated.");
       return;
     }
     const label = `⚽ GOAL${msg && msg.side ? " (" + String(msg.side).toUpperCase() + ")" : ""}${msg && msg.score ? " " + msg.score : ""}${msg && msg.match ? " — " + msg.match : ""}`;
+    if (duplicateGoalSignal(msg)) { log("goal: duplicate signal ignored"); return; }
 
     if (!S.cfg.armOnGoal || !S.cfg.armTeam || S.cfg.armTeam === "none") {
       ensureHud();
@@ -2213,6 +2234,10 @@
   }
 
   async function onOddsLockAlert(msg) {
+    if (S.syncRole === "follower") {
+      log("odds lock: follower panel - waiting for master API signal");
+      return;
+    }
     const label = `🔒 ODDS LOCKED on Betano${msg && msg.match ? " — " + msg.match : ""}`;
     if (!msg || !msg.confirm) {
       ensureHud();
@@ -3510,6 +3535,47 @@
   }
 
 
+
+  // ---------- Dual-transport sync (Feather host relay + WebSocket hub) ----
+  // Inside Feather there is no sync hub, so master/follower traffic must
+  // travel panel-to-panel through the host relay; in plain Chrome the hub
+  // carries it. Send on both when both exist and dedupe on _syncNonce at
+  // the receiver, so dual delivery can never double-execute an action.
+  function makeSyncNonce() {
+    return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
+  function sendNativeSync(action, payload, origin) {
+    try {
+      return !!(window.SportlyNativeRelay &&
+        typeof window.SportlyNativeRelay.sendSyncAction === "function" &&
+        window.SportlyNativeRelay.sendSyncAction({ action, payload, origin: origin || "master" }));
+    } catch (_) { return false; }
+  }
+  function syncNonceSeen(store, nonce) {
+    if (!nonce) return false;
+    const seen = S[store] = S[store] || [];
+    if (seen.indexOf(nonce) >= 0) return true;
+    seen.push(nonce);
+    if (seen.length > 200) seen.splice(0, seen.length - 200);
+    return false;
+  }
+  function syncInstanceId() {
+    if (S.syncClient && S.syncClient.instanceId) return S.syncClient.instanceId;
+    if (!S._syncInstanceId) S._syncInstanceId = "inst-" + makeSyncNonce();
+    return S._syncInstanceId;
+  }
+  // Follower -> master status. Native relay first, hub too when connected;
+  // the master dedupes on _syncNonce.
+  function sendSyncTelemetry(data) {
+    const payload = { ...(data || {}), instanceId: syncInstanceId(), _syncNonce: makeSyncNonce() };
+    const sentNative = sendNativeSync("TELEMETRY", payload, "follower");
+    let sentHub = false;
+    try {
+      sentHub = !!(S.syncClient && S.syncClient.isConnected() && S.syncClient.sendTelemetry(payload));
+    } catch (_) {}
+    return sentNative || sentHub;
+  }
+
   // =====================================================================
   //  MULTI-ACCOUNT SYNC ENGINE (Master-Follower local WebSocket hub)
   // =====================================================================
@@ -3534,9 +3600,12 @@
     updateSyncHud();
   }
 
-  function handleSyncConfig(cfg) {
+  function handleSyncConfig(input) {
+    const cfg = input && typeof input === "object" && input.config && typeof input.config === "object"
+      ? input.config : input;
     if (!cfg || typeof cfg !== "object") return;
     if (S.syncRole !== "follower") return;
+    if (syncNonceSeen("_configSeenNonces", cfg._syncNonce)) return;
     log("[Sync] Master configuration received");
     S._cfgSyncedFromMaster = true;
     let changed = false;
@@ -3566,8 +3635,8 @@
   }
 
   function queueConfigBroadcast(immediate) {
-    if (S.syncRole !== "master" || !S.syncClient || !S.syncClient.isConnected()) return;
-    S.syncClient.broadcastConfig({
+    if (S.syncRole !== "master") return;
+    const config = {
       targetProfit: S.cfg.targetProfit,
       minStake: S.cfg.minStake,
       maxStake: S.cfg.maxStake,
@@ -3577,8 +3646,15 @@
       homePick: S.cfg.homePick,
       awayPick: S.cfg.awayPick,
       apiDirect: S.cfg.apiDirect,
-      auxPick: S.auxPick
-    });
+      auxPick: S.auxPick,
+      _syncNonce: makeSyncNonce()
+    };
+    const sentNative = sendNativeSync("CONFIG", config, "master");
+    let sentHub = false;
+    try {
+      sentHub = !!(S.syncClient && S.syncClient.isConnected() && S.syncClient.broadcastConfig(config));
+    } catch (_) {}
+    if (!sentNative && !sentHub) log("[Multi-Sync] config NOT sent to followers - no Feather relay and sync hub not connected", "warn");
   }
 
   function handleSyncClientList(clients) {
@@ -3594,7 +3670,8 @@
   }
 
   function handleSyncTelemetry(msg) {
-    if (!msg || !msg.instanceId) return;
+    if (!msg || !msg.instanceId || S.syncRole !== "master") return;
+    if (syncNonceSeen("_telemetrySeenNonces", msg._syncNonce)) return;
     const existing = S.syncFollowersState.get(msg.instanceId) || {};
     const slowAccount = msg.status === "SLOW" ? true : msg.status === "NORMAL" ? false : !!existing.slowAccount;
     S.syncFollowersState.set(msg.instanceId, { ...existing, ...msg, slowAccount, lastStatus: msg.status, lastStake: msg.stake, lastOdds: msg.odds });
@@ -3620,15 +3697,26 @@
   }
 
   function broadcastSyncAction(action, payload = {}) {
-    if (S.syncRole !== "master" || !S.syncClient || !S.syncClient.isConnected()) return;
+    if (S.syncRole !== "master") return false;
     if (action === "RESET") { S._mirrorLastSelection = null; S._mirrorLastStake = 0; }
-    S.syncClient.broadcastAction(action, {
+    const full = {
       marketTitle: S.cfg.marketTitle,
       marketKey: S.cfg.marketKey,
       masterStake: S.stake,
       odds: S.odds,
-      ...payload
-    });
+      ...payload,
+      _syncNonce: makeSyncNonce()
+    };
+    const sentNative = sendNativeSync(action, full, "master");
+    let sentHub = false;
+    try {
+      sentHub = !!(S.syncClient && S.syncClient.isConnected() && S.syncClient.broadcastAction(action, full));
+    } catch (_) {}
+    if (!sentNative && !sentHub) {
+      log(`[Multi-Sync] WARNING master ${action} signal NOT sent to followers - no Feather relay and sync hub not connected`, "warn");
+      toast(`Master ${action} signal not sent to followers`, "warning");
+    }
+    return sentNative || sentHub;
   }
 
   function updateSyncHud() {
@@ -3695,7 +3783,9 @@
   }
 
   function mirrorCaptureEnabled() {
-    return S.syncRole === "master" && S.mirrorActions === true && !!S.syncClient && S.syncClient.isConnected();
+    return S.syncRole === "master" && S.mirrorActions === true &&
+      (!!(window.SportlyNativeRelay && window.SportlyNativeRelay.isNative && window.SportlyNativeRelay.isNative()) ||
+       !!(S.syncClient && S.syncClient.isConnected()));
   }
 
   function mirrorStakeNow() {
@@ -3834,15 +3924,13 @@
   function reportMirrorFailure(action, reason) {
     const detail = String(reason || "unknown");
     log(`[Mirror] ${action} FAILED: ${detail}`);
-    if (S.syncClient && S.syncClient.isConnected && S.syncClient.isConnected()) {
-      S.syncClient.sendTelemetry({
-        action,
-        status: "FAILED",
-        placed: false,
-        error: detail,
-        balance: S.balance
-      });
-    }
+    sendSyncTelemetry({
+      action,
+      status: "FAILED",
+      placed: false,
+      error: detail,
+      balance: S.balance
+    });
   }
 
   function mirrorFindCard(key, title) {
@@ -3899,7 +3987,7 @@
     const r = resolveOutcomeBtns(card);
     S.team = r.homeBtn === btn ? "home" : (r.awayBtn === btn ? "away" : null);
     renderHud();
-    if (S.syncClient) S.syncClient.sendTelemetry({ action: "MIRROR_SELECT", status: "SELECTED", odds: S.odds, balance: S.balance });
+    sendSyncTelemetry({ action: "MIRROR_SELECT", status: "SELECTED", odds: S.odds, balance: S.balance });
     return true;
   }
 
@@ -3922,13 +4010,18 @@
     try {
       const act = packet.action;
       const p = packet.payload || {};
+      // Dual transport (Feather relay + hub) must execute exactly once.
+      if (syncNonceSeen("_syncSeenNonces", p._syncNonce)) {
+        log(`[Sync Follower] duplicate ${act} signal ignored`);
+        return;
+      }
       log(`[Sync Follower] Executing ${act} from ${packet.origin || "master"}`);
 
       if (act === "RESET") {
         mirrorGen++;
         S.epoch++;
         cancelFlow(false);
-        if (S.syncClient) S.syncClient.sendTelemetry({ action: "RESET", status: "RESET_OK" });
+        sendSyncTelemetry({ action: "RESET", status: "RESET_OK" });
         return;
       }
 
@@ -3960,8 +4053,8 @@
           if (!confirmModalOpen()) await waitUntil(() => confirmModalOpen(), 1500, 50);
           if (!confirmModalOpen()) {
             reportMirrorFailure("PLACE", "confirm sheet did not open");
-          } else if (S.syncClient) {
-            S.syncClient.sendTelemetry({ action: "PLACE", status: "STAGED", stake: S.stake, balance: S.balance });
+          } else {
+            sendSyncTelemetry({ action: "PLACE", status: "STAGED", stake: S.stake, balance: S.balance });
           }
         }, "PLACE");
         return;
@@ -4005,9 +4098,21 @@
         return;
       }
 
+      if (act === "API_ORDER") {
+        S.epoch++;
+        apiFollowerOrder(p);
+        return;
+      }
+
       if (act === "STRIKE") {
         S.epoch++;
         const team = p.team || "home";
+        if (S.cfg.apiDirect) {
+          // The master's API_ORDER payload is authoritative in API mode;
+          // striking locally too would double-order.
+          log(`[Sync Follower] API mode: waiting for master order payload for ${team.toUpperCase()}`);
+          return;
+        }
         strikeDangerousAndGoal(team);
         return;
       }
@@ -4538,8 +4643,8 @@
 
   const orderNow = () => typeof performance !== "undefined" ? performance.now() : Date.now();
   function reportApiSpeed(status, responseMs) {
-    if (S.syncRole !== "follower" || !S.syncClient || !S.syncClient.isConnected()) return;
-    S.syncClient.sendTelemetry({ action: "API_ORDER", status, latencyMs: responseMs, balance: S.balance,
+    if (S.syncRole !== "follower") return;
+    sendSyncTelemetry({ action: "API_ORDER", status, latencyMs: responseMs, balance: S.balance,
       error: status === "SLOW" ? "Account may be slow — test this account" : "" });
   }
   function observeOrderLatency(responseMs) {
@@ -4565,6 +4670,97 @@
     return true;
   }
 
+  function apiPickValid(pick) {
+    if (Array.isArray(pick)) return pick.length === 2 && pick.every(apiPickValid) && pick[0].eventId !== pick[1].eventId;
+    if (!pick || typeof pick !== "object") return false;
+    if (!pick.eventId || !pick.marketId || !pick.outcomeId) return false;
+    const odds = parseFloat(pick.odds);
+    return Number.isFinite(odds) && odds > 1;
+  }
+
+  function reportApiFollower(status, extra) {
+    sendSyncTelemetry({ action: "API_ORDER", status, balance: S.balance, ...(extra || {}) });
+  }
+
+  // Master -> followers: the full selection travels in the payload, so a
+  // follower panel does not need the game page open. Feather host relay
+  // first (no sync hub exists inside Feather), hub too when connected;
+  // followers dedupe on orderNonce/_syncNonce.
+  function broadcastApiOrder(team, pick, stake) {
+    if (S.syncRole !== "master") return false;
+    const orderNonce = makeSyncNonce();
+    const payload = {
+      team,
+      pick: Array.isArray(pick) ? pick.map(p => ({ ...p })) : { ...pick },
+      masterStake: stake,
+      orderNonce,
+      _syncNonce: orderNonce
+    };
+    const sentNative = sendNativeSync("API_ORDER", payload, "master");
+    let sentHub = false;
+    try {
+      sentHub = !!(S.syncClient && S.syncClient.isConnected() && S.syncClient.broadcastAction("API_ORDER", payload));
+    } catch (_) {}
+    if (sentNative || sentHub) {
+      log(`API: signal sent to follower panels (${[sentNative && "Feather relay", sentHub && "sync hub"].filter(Boolean).join(" + ")})`);
+    } else {
+      log("API: WARNING master signal NOT sent to followers - no Feather relay and sync hub not connected", "warn");
+      toast("Master signal not sent to followers", "warning");
+    }
+    return sentNative || sentHub;
+  }
+
+  async function apiTransmitOrder(team, pick, stake, sess) {
+    if (!sess || !sess.key || !sess.transId) {
+      return { ok: false, reason: "session key/transId unavailable" };
+    }
+    if (Array.isArray(pick)) {
+      const combinedOdds = pick.reduce((product, leg) => product * Number(leg.odds), 1);
+      if (!(Number.isFinite(combinedOdds) && combinedOdds > 1) ||
+          !(Number.isFinite(S.cfg.targetProfit) && S.cfg.targetProfit > 0) ||
+          stake * (combinedOdds - 1) > S.cfg.targetProfit) {
+        return { ok: false, reason: "multiple profit exceeds cap" };
+      }
+    }
+    const body = await apiEncrypt(sess.key, JSON.stringify(orderTicket(team, pick, stake)));
+    // A transaction session is consumed once, including ambiguous failures.
+    if (S._apiSess === sess) S._apiSess = null;
+    const requestStarted = orderNow();
+    const request = fetch("/api/ng/orders/order", {
+      method: "POST", credentials: "include",
+      headers: { ...API_HDRS, "content-type": "application/json;charset=UTF-8", transid: sess.transId },
+      body
+    });
+    toast(`${Array.isArray(pick) ? "2-game" : "1-game"} order sent — awaiting result`, "info");
+    const res = await request;
+    setTimeout(() => warmApiSession(), 50);
+    const text = await res.text();
+    let out = null;
+    try { out = JSON.parse(await apiDecrypt(sess.key, text)); } catch (_) { try { out = JSON.parse(text); } catch (_) {} }
+    const responseMs = Math.round(orderNow() - requestStarted);
+    if (out && out.bizCode === 10000) return { ok: true, data: out.data || {}, status: res.status, bizCode: out.bizCode, responseMs };
+    return {
+      ok: false,
+      reason: String((out && (out.message || out.innerMsg)) || text.slice(0, 120) || "empty response"),
+      innerMsg: String((out && out.innerMsg) || ""),
+      status: res.status,
+      responseMs,
+      bizCode: out && out.bizCode != null ? out.bizCode : null
+    };
+  }
+
+  function reportOrderPlaced(team, pick, stake, data, elapsedMs) {
+    const picks = Array.isArray(pick) ? pick : [pick];
+    const amount = Number(data.totalStake || stake).toFixed(2);
+    const odds = Number(data.odds || picks.reduce((n, p) => n * Number(p.odds), 1)).toFixed(2);
+    const duration = elapsedMs == null ? "" : " · " + (elapsedMs / 1000).toFixed(2) + "s";
+    const reference = data.orderId ? " · ID " + data.orderId : "";
+    const message = "Placed: " + team.toUpperCase() + " · " + picks.map(p => p.market + " / " + p.outcome).join(" + ") + " · NGN" + amount + " @ " + odds + duration + reference;
+    log(message);
+    flashAlert(message, "green");
+    toast(`${picks.length}-game order placed · NGN${amount}`, "success");
+  }
+
   async function apiOrder(team) {
     if (!S.cfg.apiDirect) return false;
     if (S._apiBusy) { log("API: order already in flight — ignored"); return false; }
@@ -4573,14 +4769,13 @@
     S._apiBusy = true; S._apiLastAt = now;
     const started = orderNow();
     try {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const [pick, auxResult, sess] = await Promise.all([
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const [pick, auxResult, sessRes] = await Promise.all([
           apiSelection(team),
           savedAuxPick().then(async desc => ({
             desc, aux: desc ? await apiAuxSelection(desc).catch(() => null) : null
           }), error => ({ error })),
-
-          apiSession()
+          apiSession().then(sess => ({ sess }), err => ({ err }))
         ]);
         if (!pick) { log(`API: no resolvable selection for ${team.toUpperCase()} — see log`); toast("Order not sent — active market unavailable", "warning"); return false; }
         const { desc: auxDesc, aux, error: auxError } = auxResult;
@@ -4607,44 +4802,58 @@
               stake * (combinedOdds - 1) > cap) stake = 0;
         }
         if (!stake) { log("API: stake unavailable"); toast("Order not sent — stake unavailable", "warning"); return false; }
+        if (pageEventId() !== pick.eventId) { log("API: active game changed — not sending"); toast("Order not sent — active game changed", "warning"); return false; }
+        // Signal followers as soon as the selection and stake are resolved.
+        // The master's own balance/session checks below must not block the
+        // followers, who check their own balance and session.
+        if (attempt === 0) broadcastApiOrder(team, picks, stake);
         if (S.balanceKnown && S.balance > 0 && S.balance < stake) {
           log(`API: balance ₦${S.balance.toFixed(2)} < stake ₦${stake} — not sending`);
           toast("Order not sent — balance below stake", "warning");
           return false;
         }
-        if (!sess || !sess.key || !sess.transId) { log("API: session unavailable"); toast("Order not sent — session unavailable", "error"); return false; }
-        if (pageEventId() !== pick.eventId) { log("API: active game changed — not sending"); toast("Order not sent — active game changed", "warning"); return false; }
+        const sess = sessRes && sessRes.sess;
+        if (!sess || !sess.key || !sess.transId) {
+          log("API: session unavailable — not placing" + (sessRes && sessRes.err ? ": " + sessRes.err.message : ""));
+          toast("Order not sent — session unavailable", "error");
+          return false;
+        }
 
-        log(`API: sending ${Array.isArray(picks) ? "2 games" : "1 game"} ${team.toUpperCase()} stake ₦${stake}${attempt ? " — retry" : ""}`);
+        log(`Sending: ${team.toUpperCase()} · ${Array.isArray(picks) ? "2 games" : pick.market} · NGN${Number(stake).toFixed(2)} @ ${combinedOdds.toFixed(2)}${attempt ? " · retry" : ""}`);
         toast(`Sending ${Array.isArray(picks) ? "2-game" : "1-game"} ${team.toUpperCase()} order · NGN${Number(stake).toFixed(2)}`, "info");
-        const body = await apiEncrypt(sess.key, JSON.stringify(orderTicket(team, picks, stake)));
-        S._apiSess = null;
-        const requestStarted = orderNow();
-        const request = fetch("/api/ng/orders/order", {
-          method: "POST", credentials: "include",
-          headers: { ...API_HDRS, "content-type": "application/json;charset=UTF-8", transid: sess.transId },
-          body
-        });
-        toast(`${Array.isArray(picks) ? "2-game" : "1-game"} order sent — awaiting result`, "info");
-        const res = await request;
-        setTimeout(() => warmApiSession(), 50);
-        const text = await res.text();
-        let out = null;
-        try { out = JSON.parse(await apiDecrypt(sess.key, text)); } catch (_) { try { out = JSON.parse(text); } catch (_) {} }
-        observeOrderLatency(Math.round(orderNow() - requestStarted));
-        if (out && out.bizCode === 10000) {
-          const d = out.data || {};
+        const r = await apiTransmitOrder(team, picks, stake, sess);
+        observeOrderLatency(r.responseMs);
+        if (r.ok) {
+          const d = r.data || {};
           S.stage = "idle"; S.team = null; S._placed = true;
           if (S.balanceKnown) S.balance = Math.max(0, S.balance - stake);
-          log(`API ORDER ✓ ${team.toUpperCase()} ${Array.isArray(picks) ? "2 games" : "1 game"} ₦${d.totalStake || stake} (${d.orderId || "?"})`);
-          flashAlert(`API order placed — ${team.toUpperCase()} ₦${d.totalStake || stake}`, "green");
-          toast(`${Array.isArray(picks) ? "2-game" : "1-game"} order placed · NGN${Number(d.totalStake || stake).toFixed(2)}`, "success");
+          reportOrderPlaced(team, picks, stake, d, orderNow() - started);
           return true;
         }
-        const msg = String((out && (out.message || out.innerMsg)) || text.slice(0, 120) || "");
-        if (attempt === 0 && /odds/i.test(msg)) { log(`API: ${msg} — re-quoting from live market`); continue; }
-        log("API order rejected: " + msg);
-        flashAlert("API order rejected — see log", "amber");
+        const msg = String(r.reason || "");
+        const requestUnreadable = /unable to read request/i.test(msg);
+        const transientFailure = /something went wrong|try again later/i.test(msg);
+        const oddsRejected = /odds/i.test(msg);
+        // A rejected response is definitive (not an ambiguous network loss),
+        // so retrying cannot duplicate an accepted order. Refresh both the
+        // live selection/odds and the one-use cipher transaction. A price
+        // rejection gets a second re-quote.
+        if (attempt < 2 && (oddsRejected || (attempt === 0 && (requestUnreadable || transientFailure)))) {
+          S._apiSess = null;
+          const why = oddsRejected ? "price moved (" + msg + ")"
+            : requestUnreadable ? "server could not decode the encrypted request"
+            : msg;
+          log(`API: ${why} — refreshing live odds/session and retrying (attempt ${attempt + 2}/3)`, "warn");
+          continue;
+        }
+        const meta = [
+          r.status != null ? "HTTP " + r.status : "",
+          r.bizCode != null ? "code " + r.bizCode : "",
+          r.innerMsg && r.innerMsg !== msg ? r.innerMsg : "",
+          "sent @" + combinedOdds.toFixed(2)
+        ].filter(Boolean).join(" · ");
+        log("API ORDER REJECTED: " + msg + (meta ? " (" + meta + ")" : ""), "error");
+        flashAlert("Order rejected — see log", "amber");
         toast("Order rejected — see Sportly log", "error");
         return false;
       }
@@ -4655,6 +4864,131 @@
       return false;
     } finally {
       S.lastApiTiming = { totalMs: Math.round(orderNow() - started) };
+      S._apiBusy = false;
+      renderHud();
+      setTimeout(() => warmApiSession(), 100);
+    }
+  }
+
+  async function refreshApiPick(pick) {
+    if (Array.isArray(pick)) {
+      const refreshed = await Promise.all(pick.map(refreshApiPick));
+      return refreshed.every(Boolean) && refreshed[0].eventId !== refreshed[1].eventId ? refreshed : null;
+    }
+    const ev = await apiEvent(pick.eventId, Number(pick.product) === 3);
+    if (!ev || !ev.markets) return null;
+    const wantSpec = String(pick.specifier || "").toLowerCase().trim();
+    const m = (ev.markets || []).find((x) => String(x.id) === String(pick.marketId) && String(x.specifier || "").toLowerCase().trim() === wantSpec);
+    if (!m) return null;
+    const o = (m.outcomes || []).find((x) => String(x.id) === String(pick.outcomeId));
+    if (!o) return null;
+    const odds = parseFloat(o.odds);
+    if (!(odds > 1)) return null;
+    return {
+      ...pick,
+      odds: o.odds,
+      probability: o.probability,
+      market: m.desc || pick.market,
+      outcome: o.desc || pick.outcome,
+      product: m.product || pick.product,
+      sport: (ev.sport && ev.sport.id) || pick.sport
+    };
+  }
+
+  // Follower side of the master's API_ORDER. The payload carries the full
+  // selection, so this deliberately does NOT check the page event: the
+  // follower panel only needs a football.com page, logged in.
+  async function apiFollowerOrder(payload) {
+    const p = payload || {};
+    const team = p.team === "away" ? "away" : p.team === "home" ? "home" : "";
+    if (!team) {
+      log("API: mirrored order has no valid team - ignored");
+      reportApiFollower("FAILED", { placed: false, error: "invalid team" });
+      return false;
+    }
+    const pick = p.pick;
+    if (!apiPickValid(pick)) {
+      log("API: mirrored order has no valid selection - ignored");
+      reportApiFollower("FAILED", { placed: false, error: "invalid selection" });
+      return false;
+    }
+    const odds = Array.isArray(pick) ? pick.reduce((n, item) => n * Number(item.odds), 1) : parseFloat(pick.odds);
+    const masterStake = parseFloat(p.masterStake);
+    if (!(masterStake > 0)) {
+      log("API: mirrored order has no valid master stake - ignored");
+      reportApiFollower("FAILED", { placed: false, error: "invalid master stake" });
+      return false;
+    }
+    let stake = calcStake(odds, masterStake);
+    if (Array.isArray(pick)) {
+      stake = Math.min(stake || 0, Math.floor(S.cfg.targetProfit / (odds - 1)));
+      if (stake < (S.cfg.minStake > 0 ? S.cfg.minStake : 1)) stake = 0;
+    }
+    if (!(stake > 0)) {
+      log("API: stake calculation produced no value for mirrored order - not sending");
+      reportApiFollower("FAILED", { placed: false, error: "stake calculation produced no value" });
+      return false;
+    }
+
+    if (p.orderNonce) {
+      S._apiSeenNonces = S._apiSeenNonces || [];
+      if (S._apiSeenNonces.indexOf(p.orderNonce) >= 0) {
+        log("API: duplicate mirrored order ignored");
+        return false;
+      }
+      S._apiSeenNonces.push(p.orderNonce);
+      if (S._apiSeenNonces.length > 20) S._apiSeenNonces.shift();
+    }
+
+    if (S._apiBusy) {
+      log("API: order already in flight - mirrored order ignored");
+      reportApiFollower("FAILED", { placed: false, error: "order already in flight" });
+      return false;
+    }
+    if (S.balanceKnown && S.balance > 0 && S.balance < stake) {
+      const reason = "balance NGN" + S.balance.toFixed(2) + " < stake NGN" + stake;
+      log("API: " + reason + " - not sending");
+      reportApiFollower("FAILED", { placed: false, stake, odds, error: reason });
+      return false;
+    }
+
+    S._apiBusy = true;
+    try {
+      const sess = await apiSession();
+      log("API: mirroring " + team.toUpperCase() + " " + (Array.isArray(pick) ? "2 games" : `"${pick.market}"`) + " @ " + odds.toFixed(2) + " stake NGN" + stake);
+      toast(`Sending ${Array.isArray(pick) ? "2-game" : "1-game"} mirrored order · NGN${Number(stake).toFixed(2)}`, "info");
+      let current = pick;
+      let r = await apiTransmitOrder(team, current, stake, sess);
+      observeOrderLatency(r.responseMs);
+      if (!r.ok && /odds/i.test(String(r.reason || ""))) {
+        const fresh = await refreshApiPick(current);
+        if (fresh) {
+          log("API: " + r.reason + " - re-quoting mirrored selection");
+          const sess2 = await apiSession();
+          current = fresh;
+          r = await apiTransmitOrder(team, current, stake, sess2);
+          observeOrderLatency(r.responseMs);
+        }
+      }
+      if (r.ok) {
+        const d = r.data || {};
+        S.stage = "idle"; S.team = null; S._placed = true;
+        if (S.balanceKnown) S.balance = Math.max(0, S.balance - stake);
+        reportOrderPlaced(team, current, stake, d);
+        reportApiFollower("PLACED", { placed: true, stake, odds: Array.isArray(current) ? current.reduce((n, item) => n * Number(item.odds), 1) : current.odds, orderId: d.orderId || null });
+        return true;
+      }
+      log("API ORDER REJECTED: " + (r.reason || "unknown"), "error");
+      flashAlert("Order rejected — see log", "amber");
+      toast("Mirrored order rejected — see Sportly log", "error");
+      reportApiFollower("FAILED", { placed: false, stake, odds, error: r.reason || "rejected" });
+      return false;
+    } catch (e) {
+      log("API error: " + e.message);
+      toast("Mirrored order failed — see Sportly log", "error");
+      reportApiFollower("FAILED", { placed: false, stake, odds, error: e.message });
+      return false;
+    } finally {
       S._apiBusy = false;
       renderHud();
       setTimeout(() => warmApiSession(), 100);
@@ -4885,10 +5219,35 @@
       if (S.cfg && S.cfg.apiDirect) warmApiSession();
     }, 45000);
 
-    // Goal alerts relayed from the bet365/betano watcher (via the background worker).
+    // Goal alerts relayed from the bet365/betano watcher (background worker
+    // and/or Feather host relay), plus master/follower sync actions relayed
+    // panel-to-panel by the Feather host. SportlyNativeRelay.addListener
+    // registers both transports; duplicateGoalSignal dedupes the overlap.
     try {
-      chrome.runtime.onMessage.addListener((msg) => {
+      (window.SportlyNativeRelay || chrome.runtime.onMessage).addListener((msg) => {
         if (!msg || typeof msg !== "object") return;
+        if (msg.type === "SYNC_ACTION") {
+          // Sync signal relayed directly panel-to-panel. No fixture check
+          // and no game page required: an API_ORDER payload carries the
+          // full selection. Each handler enforces its own role (CONFIG ->
+          // follower, TELEMETRY -> master, actions -> follower).
+          if (msg.action === "CONFIG") handleSyncConfig(msg.payload);
+          else if (msg.action === "TELEMETRY") handleSyncTelemetry(msg.payload);
+          else handleFollowerSyncAction({ action: msg.action, payload: msg.payload, origin: msg.origin || "master panel" });
+          return;
+        }
+        if (msg.nativeRelay) {
+          // Host fixture signals reach every football.com panel; only the
+          // panel showing this fixture may act on them.
+          const fixture = auxFixtureName();
+          const parts = fixture.split(/\s+vs\.?\s+/i).map(v => v.trim()).filter(Boolean);
+          const norm = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+          const eq = (a, b) => { const na = norm(a), nb = norm(b); return !!na && !!nb && (na === nb || na.includes(nb) || nb.includes(na)); };
+          if (parts.length !== 2 || !msg.home || !msg.away) return;
+          const same = eq(parts[0], msg.home) && eq(parts[1], msg.away);
+          const swapped = eq(parts[0], msg.away) && eq(parts[1], msg.home);
+          if (!same && !swapped) return;
+        }
         if (msg.type === "GOAL_ALERT") {
           const src = (msg && msg.source) ? String(msg.source).toLowerCase() : "";
           const srcLabel = src.includes("betano") ? "Betano" : "365";
