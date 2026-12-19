@@ -618,13 +618,14 @@
     const syncMaxStakeIn = h.querySelector("#sbfb-sync-maxstake");
 
     if (syncRoleSel) {
-      syncRoleSel.value = S.syncRole || "follower";
+      syncRoleSel.value = S.syncRole || "independent";
       syncRoleSel.addEventListener("change", () => {
         S.syncRole = syncRoleSel.value;
         try { sessionStorage.setItem("sbfb_sync_role", S.syncRole); sessionStorage.setItem("sbfb_sync_role_manual", "1"); } catch (_) {}
         if (S.syncRole !== "follower") mirrorGen++;
         if (S.syncClient) S.syncClient.setRole(S.syncRole);
         log(`Multi-Sync role set to: ${S.syncRole.toUpperCase()}`);
+        if (S.syncRole === "master") queueConfigBroadcast(true);
         updateSyncHud();
       });
     }

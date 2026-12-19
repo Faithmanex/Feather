@@ -54,7 +54,7 @@
         const urlParams = new URLSearchParams(window.location.search);
         const qHub = urlParams.get("sync_hub") || urlParams.get("hub");
         if (qHub) {
-          sessionStorage.setItem("sbfb_sync_hub", qHub);
+          sessionStorage.setItem("fpc_sync_hub", qHub);
           return qHub;
         }
         const saved = (sessionStorage.getItem("fpc_sync_hub") || sessionStorage.getItem("sbfb_sync_hub"));
@@ -76,7 +76,7 @@
             const qInst = urlParams.get("inst") || urlParams.get("run") || urlParams.get("instance");
             if (qInst) {
               base = String(qInst).trim();
-              sessionStorage.setItem("sbfb_instance_id", base);
+              sessionStorage.setItem("fpc_instance_id", base);
             }
           }
           if (!base) {
@@ -88,7 +88,7 @@
           // Stable per session, but the document nonce below still makes every
           // tab/window unique.
           base = "inst-" + Math.floor(1000 + Math.random() * 9000);
-          try { sessionStorage.setItem("sbfb_instance_id", base); } catch (_) {}
+          try { sessionStorage.setItem("fpc_instance_id", base); } catch (_) {}
         }
       }
 
@@ -106,15 +106,16 @@
       try {
         const rootRole = document.documentElement && (document.documentElement.getAttribute("data-sbfb-role") || document.documentElement.dataset.sbfbRole);
         if (rootRole && (rootRole === "master" || rootRole === "follower" || rootRole === "independent")) return rootRole;
+        const valid = (r) => r === "master" || r === "follower" || r === "independent";
+        const saved = (sessionStorage.getItem("fpc_sync_role") || sessionStorage.getItem("sbfb_sync_role"));
+        if (sessionStorage.getItem("fpc_sync_role_manual") === "1" && valid(saved)) {
+          return saved;
+        }
         const urlParams = new URLSearchParams(window.location.search);
         const qRole = urlParams.get("sync_role") || urlParams.get("role");
-        if (qRole && (qRole === "master" || qRole === "follower" || qRole === "independent")) {
-          sessionStorage.setItem("sbfb_sync_role", qRole);
+        if (valid(qRole)) {
+          sessionStorage.setItem("fpc_sync_role", qRole);
           return qRole;
-        }
-        const saved = (sessionStorage.getItem("fpc_sync_role") || sessionStorage.getItem("sbfb_sync_role"));
-        if (sessionStorage.getItem("fpc_sync_role_manual") === "1" && saved && (saved === "master" || saved === "follower" || saved === "independent")) {
-          return saved;
         }
       } catch (_) {}
       return "independent";
@@ -363,7 +364,7 @@
       if (newRole !== "master" && newRole !== "follower" && newRole !== "independent") return;
       this.role = newRole;
       this._hasAttemptedConnect = false;
-      try { sessionStorage.setItem("sbfb_sync_role", newRole); } catch (_) {}
+      try { sessionStorage.setItem("fpc_sync_role", newRole); } catch (_) {}
       if (newRole === "independent") {
         this.destroy();
         this._emitStatus("OFF", "Multi-Sync disabled");
@@ -383,7 +384,7 @@
     setMultiplier(multiplier) {
       const m = Math.max(0.01, parseFloat(multiplier) || 1.0);
       this.multiplier = m;
-      try { sessionStorage.setItem("sbfb_sync_multiplier", String(m)); } catch (_) {}
+      try { sessionStorage.setItem("fpc_sync_multiplier", String(m)); } catch (_) {}
       if (this.isConnected()) {
         this.send({ type: "SET_CONFIG", multiplier: m });
       }
@@ -392,7 +393,7 @@
     setMaxStake(maxStake) {
       const s = Math.max(0, parseFloat(maxStake) || 0);
       this.maxStake = s;
-      try { sessionStorage.setItem("sbfb_sync_maxstake", String(s)); } catch (_) {}
+      try { sessionStorage.setItem("fpc_sync_maxstake", String(s)); } catch (_) {}
     }
 
     broadcastAction(action, payload = {}) {

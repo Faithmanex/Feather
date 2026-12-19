@@ -21,7 +21,7 @@
   // The page's own AES key, forwarded by sp-hook.js (MAIN world). Every transId
   // is bound to this key, so the session must be re-minted whenever it changes.
   window.addEventListener("message", (e) => {
-    if (!e || !e.data || e.data.source !== "sportly-sp-hook") return;
+    if (!e || e.source !== window || !e.data || e.data.source !== "sportly-sp-hook") return;
     if (e.data.type !== "SP_KEY" || !e.data.key) return;
     const k = String(e.data.key);
     try { sessionStorage.setItem("sportly_sp_key", k); } catch (_) {}

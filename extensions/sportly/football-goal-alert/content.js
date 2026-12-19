@@ -2706,12 +2706,14 @@
     const syncMaxStakeIn = h.querySelector("#fpc-sync-maxstake");
     const mirrorCb = h.querySelector("#fpc-mirror-actions");
     if (syncRoleSel) {
-      syncRoleSel.value = S.syncRole;
+      syncRoleSel.value = S.syncRole || "independent";
       syncRoleSel.addEventListener("change", () => {
         S.syncRole = syncRoleSel.value;
         try { sessionStorage.setItem("fpc_sync_role", S.syncRole); sessionStorage.setItem("fpc_sync_role_manual", "1"); } catch (_) {}
+        if (S.syncRole !== "follower") mirrorGen++;
         log(`Multi-Sync role set to: ${S.syncRole.toUpperCase()}`);
         if (S.syncClient) S.syncClient.setRole(S.syncRole);
+        if (S.syncRole === "master") queueConfigBroadcast(true);
         updateSyncHud();
       });
     }
@@ -2738,9 +2740,10 @@
       });
     }
     if (mirrorCb) {
-      mirrorCb.checked = S.mirrorActions;
+      mirrorCb.checked = S.mirrorActions === true;
       mirrorCb.addEventListener("change", () => {
-        S.mirrorActions = mirrorCb.checked;
+        S.mirrorActions = !!mirrorCb.checked;
+        try { chrome.storage.local.set({ fpcMirrorAll: S.mirrorActions }); } catch (_) {}
         log(`Mirror all page actions: ${S.mirrorActions ? "ON" : "OFF"}`);
         if (S.mirrorActions) installPageActionMirror();
       });
@@ -3634,27 +3637,36 @@
     }
   }
 
+  let cfgBroadcastTimer = null;
+  let cfgBroadcastAt = 0;
   function queueConfigBroadcast(immediate) {
     if (S.syncRole !== "master") return;
-    const config = {
-      targetProfit: S.cfg.targetProfit,
-      minStake: S.cfg.minStake,
-      maxStake: S.cfg.maxStake,
-      marketTitle: S.cfg.marketTitle,
-      marketKey: S.cfg.marketKey,
-      pickMode: S.cfg.pickMode,
-      homePick: S.cfg.homePick,
-      awayPick: S.cfg.awayPick,
-      apiDirect: S.cfg.apiDirect,
-      auxPick: S.auxPick,
-      _syncNonce: makeSyncNonce()
-    };
-    const sentNative = sendNativeSync("CONFIG", config, "master");
-    let sentHub = false;
-    try {
-      sentHub = !!(S.syncClient && S.syncClient.isConnected() && S.syncClient.broadcastConfig(config));
-    } catch (_) {}
-    if (!sentNative && !sentHub) log("[Multi-Sync] config NOT sent to followers - no Feather relay and sync hub not connected", "warn");
+    if (cfgBroadcastTimer) clearTimeout(cfgBroadcastTimer);
+    const wait = immediate ? 0 : Math.max(0, 120 - (Date.now() - cfgBroadcastAt));
+    cfgBroadcastTimer = setTimeout(() => {
+      cfgBroadcastTimer = null;
+      if (S.syncRole !== "master") return;
+      cfgBroadcastAt = Date.now();
+      const config = {
+        targetProfit: S.cfg.targetProfit,
+        minStake: S.cfg.minStake,
+        maxStake: S.cfg.maxStake,
+        marketTitle: S.cfg.marketTitle,
+        marketKey: S.cfg.marketKey,
+        pickMode: S.cfg.pickMode,
+        homePick: S.cfg.homePick,
+        awayPick: S.cfg.awayPick,
+        apiDirect: S.cfg.apiDirect,
+        auxPick: S.auxPick,
+        _syncNonce: makeSyncNonce()
+      };
+      const sentNative = sendNativeSync("CONFIG", config, "master");
+      let sentHub = false;
+      try {
+        sentHub = !!(S.syncClient && S.syncClient.isConnected() && S.syncClient.broadcastConfig(config));
+      } catch (_) {}
+      if (!sentNative && !sentHub) log("[Multi-Sync] config NOT sent to followers - no Feather relay and sync hub not connected", "warn");
+    }, wait);
   }
 
   function handleSyncClientList(clients) {
@@ -4149,7 +4161,7 @@
   const API_HDRS = { clientid: "wap", operid: ({ ng: "8", gh: "7", ke: "1" })[FC_COUNTRY] || "8", platform: "wap" };
 
   window.addEventListener("message", (e) => {
-    if (!e || !e.data || (e.data.source !== "sportly-fc-hook" && e.data.source !== "sportly-sp-hook")) return;
+    if (!e || e.source !== window || !e.data || (e.data.source !== "sportly-fc-hook" && e.data.source !== "sportly-sp-hook")) return;
     if ((e.data.type !== "FC_KEY" && e.data.type !== "SP_KEY") || !e.data.key) return;
     const k = String(e.data.key);
     try { sessionStorage.setItem("sportly_fc_key", k); } catch (_) {}
@@ -5120,9 +5132,14 @@
         });
       } catch (_) {}
       try {
-        chrome.storage.local.get({ fpcCfg: null, fpcPos: null, fpcSize: null, fpcMin: false }, (r) => {
+        chrome.storage.local.get({ fpcCfg: null, fpcPos: null, fpcSize: null, fpcMin: false, fpcMirrorAll: false }, (r) => {
           if (r) {
-            if (r.fpcCfg) {
+            if (typeof r.fpcMirrorAll === "boolean") {
+              S.mirrorActions = r.fpcMirrorAll;
+              const mirrorCb0 = S.hudEl && S.hudEl.querySelector("#fpc-mirror-actions");
+              if (mirrorCb0) mirrorCb0.checked = S.mirrorActions === true;
+            }
+            if (!S._cfgSyncedFromMaster && r.fpcCfg) {
               S.cfg = { ...DEFAULTS, ...r.fpcCfg };
               // Arm target is always the scoring side; old saves may say none.
               S.cfg.armTeam = "scorer";
@@ -5240,7 +5257,7 @@
           // Host fixture signals reach every football.com panel; only the
           // panel showing this fixture may act on them.
           const fixture = auxFixtureName();
-          const parts = fixture.split(/\s+vs\.?\s+/i).map(v => v.trim()).filter(Boolean);
+          const parts = fixture.split(/\s+(?:vs?\.?|–|—)\s+/i).map(v => v.trim()).filter(Boolean);
           const norm = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
           const eq = (a, b) => { const na = norm(a), nb = norm(b); return !!na && !!nb && (na === nb || na.includes(nb) || nb.includes(na)); };
           if (parts.length !== 2 || !msg.home || !msg.away) return;

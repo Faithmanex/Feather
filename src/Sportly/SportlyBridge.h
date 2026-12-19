@@ -20,7 +20,7 @@ constexpr wchar_t kSportlyBridgePart1[] = LR"JS((function () {
     if (ev.data.source === "sportly-native-probe") {
       window.postMessage({ source: "sportly-native-ready" }, location.origin);
     } else if (ev.data.source === "sportly-native-send" &&
-               /(^|\.)betano\.(ng|com)$/.test(location.hostname)) {
+               /(^|\.)(betano\.(ng|com|com\.gh|com\.mx|ca|pt|de|co|pe|cz|dk|bg|bet\.br|bet\.ar|bet|be|ro|gr|it|cl|ec)|betanosports\.(be|com))$/i.test(location.hostname)) {
       post({ type: "fixture_signal", payload: ev.data.payload });
     } else if (ev.data.source === "sportly-native-sync-send" &&
                /(^|\.)(sportybet|football)\.com$/.test(location.hostname)) {
@@ -310,7 +310,7 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
   // here and the HUD counter-scales, so the panel chrome keeps a constant
   // on-screen size while the page around it scales normally.
   var pageZoom = 1;
-  var HUD_IDS = ["sbfb-hud", "sbfb-auth-modal", "sbfb-auth-pill", "fga-hud"];
+  var HUD_IDS = ["sbfb-hud", "sbfb-auth-modal", "sbfb-auth-pill", "fpc-hud", "fpc-auth-modal", "fpc-auth-pill"];
   function hudScale() {
     var z = Number(pageZoom);
     if (!(z > 0)) z = 1;
@@ -321,12 +321,16 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
     var v = Math.abs(k - 1) < 0.01 ? "" : String(k);
     for (var i = 0; i < HUD_IDS.length; i++) {
       var el = document.getElementById(HUD_IDS[i]);
-      if (el && el.style.zoom !== v) {
+      if (!el) continue;
+      var reserveH = el.classList && el.classList.contains("dragged") ? 20 : 110;
+      var wantMaxH = v ? "calc((100vh - " + reserveH + "px) / " + k + ")" : "";
+      var wantMaxW = v ? "calc((100vw - 28px) / " + k + ")" : "";
+      if (el.style.zoom !== v || el.style.maxHeight !== wantMaxH || el.style.maxWidth !== wantMaxW) {
         el.style.zoom = v;
         // The HUD's own max-width/max-height are viewport caps in unzoomed CSS
         // pixels, so divide them by the scale to keep the same screen budget.
-        el.style.maxHeight = v ? "calc((100vh - 40px) / " + k + ")" : "";
-        el.style.maxWidth = v ? "calc((100vw - 28px) / " + k + ")" : "";
+        el.style.maxHeight = wantMaxH;
+        el.style.maxWidth = wantMaxW;
       }
     }
   }

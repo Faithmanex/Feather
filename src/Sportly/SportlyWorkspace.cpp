@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cwchar>
+#include <cwctype>
 
 using namespace Microsoft::WRL;
 
@@ -180,11 +181,19 @@ bool IsBetanoHost(const std::wstring& host) {
         L"betano.bet", L"betano.be", L"betano.ro", L"betano.gr", L"betano.it",
         L"betano.cl", L"betano.ec", L"betanosports.be", L"betanosports.com",
     };
+    std::wstring lower = host;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](wchar_t ch) {
+        return static_cast<wchar_t>(std::towlower(static_cast<wint_t>(ch)));
+    });
     for (const wchar_t* domain : kDomains) {
         const std::wstring d(domain);
-        if (host == d || (host.size() > d.size() && host.ends_with(L"." + d))) return true;
+        if (lower == d || (lower.size() > d.size() && lower.ends_with(L"." + d))) return true;
     }
     return false;
+}
+
+double FiniteOrZero(double v) {
+    return std::isfinite(v) ? v : 0.0;
 }
 
 bool RectEmpty(const RECT& r) { return r.right <= r.left || r.bottom <= r.top; }
@@ -292,8 +301,12 @@ SportlyWorkspace::SportlyWorkspace(HWND parent, std::shared_ptr<SqliteStore> sto
 }
 
 SportlyWorkspace::~SportlyWorkspace() {
-    if (m_hwnd) WTSUnRegisterSessionNotification(m_hwnd);
-    KillTimer(m_hwnd, kVpsTimer);
+    if (m_alive) *m_alive = false;
+    if (m_hwnd) {
+        WTSUnRegisterSessionNotification(m_hwnd);
+        KillTimer(m_hwnd, kVpsTimer);
+        KillTimer(m_hwnd, kLoginTimer);
+    }
     SavePanelSession();
     for (auto& panel : m_panels) {
         if (panel && panel->controller) {
@@ -404,9 +417,12 @@ bool SportlyWorkspace::Create() {
         }
     }
 
-    m_store->Execute("CREATE TABLE IF NOT EXISTS vps_runs (id INTEGER PRIMARY KEY, started_utc TEXT, finished_utc TEXT, status TEXT, duration_min INTEGER);", {});
-    m_store->Execute("CREATE TABLE IF NOT EXISTS vps_checks (run_id INTEGER, seq INTEGER, utc TEXT, elapsed_ms INTEGER, disconnected INTEGER, ok INTEGER, detail TEXT);", {});
-    m_store->Execute("UPDATE vps_runs SET status='incomplete' WHERE status='running';", {});
+    if (m_store) {
+        m_store->Execute("CREATE TABLE IF NOT EXISTS vps_runs (id INTEGER PRIMARY KEY, started_utc TEXT, finished_utc TEXT, status TEXT, duration_min INTEGER);", {});
+        m_store->Execute("CREATE TABLE IF NOT EXISTS vps_checks (run_id INTEGER, seq INTEGER, utc TEXT, elapsed_ms INTEGER, disconnected INTEGER, ok INTEGER, detail TEXT);", {});
+        m_store->Execute("UPDATE vps_runs SET status='incomplete' WHERE status='running';", {});
+    }
+    m_vpsDirty = true;
     WTSRegisterSessionNotification(m_hwnd, NOTIFY_FOR_THIS_SESSION);
     LoadAccounts();
     AddLog(L"Feather ready. Add an account, then open its panel.");
@@ -480,8 +496,12 @@ LRESULT SportlyWorkspace::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) 
                     m_vpsDisconnected = false;
                     VpsResult(true, "session connected");
                     if (m_vpsRunning && m_vpsAuto) {
-                        m_vpsRunning=false; m_vpsPending=false; KillTimer(m_hwnd,kVpsTimer);
-                        m_store->Execute("UPDATE vps_runs SET status='finished',finished_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",{std::to_string(m_vpsRunId)});
+                        m_vpsRunning=false; m_vpsPending=false;
+                        if (m_hwnd) KillTimer(m_hwnd,kVpsTimer);
+                        if (m_store) {
+                            m_store->Execute("UPDATE vps_runs SET status='finished',finished_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",{std::to_string(m_vpsRunId)});
+                            m_vpsDirty = true;
+                        }
                         SendUiState();
                     }
                 }
@@ -526,10 +546,12 @@ void SportlyWorkspace::EnsureEnvironment() {
     options->put_AreBrowserExtensionsEnabled(TRUE);
     options->put_AdditionalBrowserArguments(kBrowserFlags);
 
+    auto alive = m_alive;
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, panelsPath.c_str(), options.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [this](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+            [this, alive](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+                if (!*alive) return S_OK;
                 m_envCreating = false;
                 if (FAILED(result) || !env) {
                     Log("SportlyWorkspace: environment creation failed hr=" + std::to_string(result));
@@ -584,10 +606,15 @@ void SportlyWorkspace::CreateUiController(bool topBar) {
     options->put_ProfileName(L"feather_ui");
     options->put_IsInPrivateModeEnabled(FALSE);
 
+    auto alive = m_alive;
     env10->CreateCoreWebView2ControllerWithOptions(
         m_hwnd, options.get(),
         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [this, topBar](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+            [this, alive, topBar](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+                if (!*alive) {
+                    if (controller) controller->Close();
+                    return S_OK;
+                }
                 if (FAILED(result) || !controller) {
                     Log("SportlyWorkspace: UI controller creation failed");
                     return result;
@@ -635,9 +662,11 @@ void SportlyWorkspace::OnUiControllerReady(bool topBar, ICoreWebView2Controller*
     HookUiMessages(webView, topBar);
     // The deck is rendered from a string; resend state once the document is
     // ready so a view that finished loading after a panel change is not stale.
+    auto alive = m_alive;
     webView->add_NavigationCompleted(
         Callback<ICoreWebView2NavigationCompletedEventHandler>(
-            [this](ICoreWebView2* /*sender*/, ICoreWebView2NavigationCompletedEventArgs* /*args*/) -> HRESULT {
+            [this, alive](ICoreWebView2* /*sender*/, ICoreWebView2NavigationCompletedEventArgs* /*args*/) -> HRESULT {
+                if (!*alive) return S_OK;
                 SendUiState();
                 return S_OK;
             }
@@ -648,9 +677,11 @@ void SportlyWorkspace::OnUiControllerReady(bool topBar, ICoreWebView2Controller*
 
 void SportlyWorkspace::HookUiMessages(ICoreWebView2* webView, bool topBar) {
     if (!webView) return;
+    auto alive = m_alive;
     webView->add_WebMessageReceived(
         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-            [this, topBar](ICoreWebView2* /*sender*/, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+            [this, alive, topBar](ICoreWebView2* /*sender*/, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                if (!*alive) return S_OK;
                 wil::unique_cotaskmem_string raw;
                 if (SUCCEEDED(args->get_WebMessageAsJson(&raw)) && raw) {
                     HandleUiMessage(topBar, WideToUtf8(raw.get()));
@@ -796,10 +827,23 @@ void SportlyWorkspace::SaveAccount(const SportlyAccount& account, std::function<
     int64_t id = account.id;
     std::string protectedPass = ProtectSecret(account.password);
 
+    if (!account.password.empty() && protectedPass.empty()) {
+        Log("SportlyWorkspace: DPAPI password protection failed; account not saved");
+        if (onDone) onDone(false, id);
+        return;
+    }
+
     if (account.id > 0) {
         if (account.password.empty()) {
             SportlyAccount existing;
-            if (FindAccount(account.id, existing)) protectedPass = ProtectSecret(existing.password);
+            if (FindAccount(account.id, existing) && !existing.password.empty()) {
+                protectedPass = ProtectSecret(existing.password);
+                if (protectedPass.empty()) {
+                    Log("SportlyWorkspace: DPAPI password protection failed; existing account retained");
+                    if (onDone) onDone(false, id);
+                    return;
+                }
+            }
         }
         DbResult r = m_store->Execute(
             "UPDATE sportly_accounts SET label=?,phone=?,password=?,site=?,url=?,enabled=? WHERE id=?;",
@@ -884,7 +928,9 @@ void SportlyWorkspace::CleanupDeletedAccountProfiles() {
 }
 
 void SportlyWorkspace::DeleteAccountProfiles(int64_t id, std::vector<std::wstring> profiles) {
-    auto fail = [this, id]() {
+    auto alive = m_alive;
+    auto fail = [this, alive, id]() {
+        if (!*alive) return;
         m_deletingAccounts.erase(std::remove(m_deletingAccounts.begin(), m_deletingAccounts.end(), id), m_deletingAccounts.end());
         AddLog(id == 0 ? L"Old account profile cleanup will retry on next launch." : L"Could not delete all account browser data. Account retained; try deletion again.");
     };
@@ -905,7 +951,11 @@ void SportlyWorkspace::DeleteAccountProfiles(int64_t id, std::vector<std::wstrin
     profiles.pop_back();
     HRESULT hr = env->CreateCoreWebView2ControllerWithOptions(m_hwnd, options.get(),
         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [this, id, profiles, fail](HRESULT status, ICoreWebView2Controller* raw) -> HRESULT {
+            [this, alive, id, profiles, fail](HRESULT status, ICoreWebView2Controller* raw) -> HRESULT {
+                if (!*alive) {
+                    if (raw) raw->Close();
+                    return S_OK;
+                }
                 if (FAILED(status) || !raw) { fail(); return S_OK; }
                 wil::com_ptr<ICoreWebView2Controller> controller = raw;
                 controller->put_IsVisible(FALSE);
@@ -920,7 +970,8 @@ void SportlyWorkspace::DeleteAccountProfiles(int64_t id, std::vector<std::wstrin
                 }
                 HRESULT clear = profile8->ClearBrowsingDataAll(
                     Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
-                        [this, id, profiles, controller, profile8, fail](HRESULT cleared) -> HRESULT {
+                        [this, alive, id, profiles, controller, profile8, fail](HRESULT cleared) -> HRESULT {
+                            if (!*alive) { controller->Close(); return S_OK; }
                             const HRESULT deleted = SUCCEEDED(cleared) ? profile8->Delete() : cleared;
                             controller->Close();
                             if (FAILED(deleted)) fail();
@@ -1025,10 +1076,15 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
     const std::wstring site = account.site;
     const std::wstring label = account.label;
 
+    auto alive = m_alive;
     env10->CreateCoreWebView2ControllerWithOptions(
         m_hwnd, options.get(),
         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [this, panelId, accountId, targetUrl, site, label, onDone](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+            [this, alive, panelId, accountId, targetUrl, site, label, onDone](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+                if (!*alive) {
+                    if (controller) controller->Close();
+                    return S_OK;
+                }
                 if (FAILED(result) || !controller) {
                     AddLog(L"Could not open panel (WebView2 error).");
                     if (onDone) onDone(false);
@@ -1118,9 +1174,11 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
     InjectBridge(panel->webView.get());
 
     const int64_t panelId = panel->panelId;
+    auto alive = m_alive;
     panel->webView->add_WebMessageReceived(
         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-            [this, panelId](ICoreWebView2* /*sender*/, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+            [this, alive, panelId](ICoreWebView2* /*sender*/, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                if (!*alive) return S_OK;
                 SportlyPanel* p = FindPanel(panelId);
                 if (!p) return S_OK;
                 wil::unique_cotaskmem_string raw;
@@ -1129,11 +1187,12 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
                 }
                 return S_OK;
             }
-        ).Get(), nullptr);
+        ).Get(), &panel->tokenMessage);
 
     panel->webView->add_NavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>(
-            [this, panelId](ICoreWebView2* /*sender*/, ICoreWebView2NavigationStartingEventArgs* /*args*/) -> HRESULT {
+            [this, alive, panelId](ICoreWebView2* /*sender*/, ICoreWebView2NavigationStartingEventArgs* /*args*/) -> HRESULT {
+                if (!*alive) return S_OK;
                 // Any navigation drops the document zoom back to 1.0; remember
                 // that we are inside one so the reset is not mistaken for a
                 // deliberate user zoom change. Read the factor here, while the
@@ -1155,7 +1214,8 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
 
     panel->webView->add_NavigationCompleted(
         Callback<ICoreWebView2NavigationCompletedEventHandler>(
-            [this, panelId](ICoreWebView2* /*sender*/, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+            [this, alive, panelId](ICoreWebView2* /*sender*/, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                if (!*alive) return S_OK;
                 SportlyPanel* p = FindPanel(panelId);
                 if (!p) return S_OK;
                 BOOL ok = FALSE;
@@ -1184,7 +1244,8 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
 
     panel->webView->add_SourceChanged(
         Callback<ICoreWebView2SourceChangedEventHandler>(
-            [this, panelId](ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs* /*args*/) -> HRESULT {
+            [this, alive, panelId](ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs* /*args*/) -> HRESULT {
+                if (!*alive) return S_OK;
                 if (SportlyPanel* p = FindPanel(panelId)) {
                     wil::unique_cotaskmem_string uri;
                     if (SUCCEEDED(sender->get_Source(&uri)) && uri) {
@@ -1199,7 +1260,8 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
 
     panel->webView->add_DocumentTitleChanged(
         Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
-            [this, panelId](ICoreWebView2* sender, IUnknown* /*args*/) -> HRESULT {
+            [this, alive, panelId](ICoreWebView2* sender, IUnknown* /*args*/) -> HRESULT {
+                if (!*alive) return S_OK;
                 if (SportlyPanel* p = FindPanel(panelId)) {
                     wil::unique_cotaskmem_string title;
                     if (SUCCEEDED(sender->get_DocumentTitle(&title)) && title) p->title = title.get();
@@ -1216,7 +1278,8 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
         }
         panel->controller->add_ZoomFactorChanged(
             Callback<ICoreWebView2ZoomFactorChangedEventHandler>(
-                [this, panelId](ICoreWebView2Controller* sender, IUnknown* /*args*/) -> HRESULT {
+                [this, alive, panelId](ICoreWebView2Controller* sender, IUnknown* /*args*/) -> HRESULT {
+                    if (!*alive) return S_OK;
                     if (SportlyPanel* p = FindPanel(panelId)) {
                         double zoom = 1.0;
                         if (SUCCEEDED(sender->get_ZoomFactor(&zoom)) && zoom > 0.0) {
@@ -1247,7 +1310,8 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
 
         panel->controller->add_GotFocus(
             Callback<ICoreWebView2FocusChangedEventHandler>(
-                [this, panelId](ICoreWebView2Controller* /*sender*/, IUnknown* /*args*/) -> HRESULT {
+                [this, alive, panelId](ICoreWebView2Controller* /*sender*/, IUnknown* /*args*/) -> HRESULT {
+                    if (!*alive) return S_OK;
                     if (SportlyPanel* p = FindPanel(panelId)) {
                         m_focusId = p->panelId;
                         SendUiState();
@@ -1319,6 +1383,7 @@ void SportlyWorkspace::FillLogin(SportlyPanel* panel) {
                          m_pendingLogin.end());
     // Start on the site's mobile entry page so Login is reachable from any panel page.
     if (panel->webView) {
+        if (acct.site == L"betano") return;
         const bool football = acct.site == L"football";
         panel->webView->Navigate(football ? L"https://www.football.com/ng/m/" :
                                            L"https://www.sportybet.com/ng/m/");
@@ -1332,12 +1397,12 @@ void SportlyWorkspace::ApplyRulesToPanel(SportlyPanel* panel) {
     ss << "{\"cmd\":\"set_rules\",\"rules\":{"
        << "\"label\":\"" << JsonEscape(panel->label) << "\","
        << "\"directBet\":" << (m_settings.directBet ? "true" : "false")
-       << ",\"maxStake\":" << m_settings.maxStake
-       << ",\"minStake\":" << m_settings.minStake
-       << ",\"profitCap\":" << m_settings.profitCap
+       << ",\"maxStake\":" << FiniteOrZero(m_settings.maxStake)
+       << ",\"minStake\":" << FiniteOrZero(m_settings.minStake)
+       << ",\"profitCap\":" << FiniteOrZero(m_settings.profitCap)
        << ",\"rebetEnabled\":" << (m_settings.rebetEnabled ? "true" : "false")
        << ",\"autoReset\":" << (m_settings.autoRebet ? "true" : "false")
-       << ",\"resetIntervalMs\":" << m_settings.resetIntervalMs
+       << ",\"resetIntervalMs\":" << std::clamp(m_settings.resetIntervalMs, 40, 60000)
        << "}}";
     SendToPanel(panel, ss.str());
 }
@@ -1418,6 +1483,8 @@ void SportlyWorkspace::ClosePanel(int64_t panelId) {
     if (m_focusId == panelId) {
         m_focusId = m_panels.empty() ? 0 : m_panels.front()->panelId;
     }
+    m_betSentAt.erase(panelId);
+    m_pendingLogin.erase(std::remove(m_pendingLogin.begin(), m_pendingLogin.end(), panelId), m_pendingLogin.end());
     Layout();
     SavePanelSession();
     SendUiState();
@@ -1485,6 +1552,7 @@ void SportlyWorkspace::FillAll() {
 
 void SportlyWorkspace::BroadcastBet(const std::string& action) {
     for (auto& p : m_panels) {
+        if (!p) continue;
         if (action == "place") {
             std::ostringstream ss;
             ss << "{\"cmd\":\"place_bet\",\"rules\":{\"label\":\"" << JsonEscape(p->label)
@@ -1547,13 +1615,21 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
             m_vpsMinutes = m_vpsAuto ? 0 : static_cast<int>(std::clamp<int64_t>(getInt("minutes", 60), 5, 60));
             m_vpsSequence = 0; m_vpsStarted = GetTickCount64(); m_vpsPending = false;
             auto r = m_store->Execute("INSERT INTO vps_runs(started_utc,status,duration_min) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ','now'),'running',?)", {std::to_string(m_vpsMinutes)});
-            if (r.success) { m_vpsRunId = r.lastInsertRowId; m_vpsRunning = true; SetTimer(m_hwnd, kVpsTimer, 1000, nullptr); VpsTick(); }
+            if (r.success) { m_vpsRunId = r.lastInsertRowId; m_vpsRunning = true; m_vpsDirty = true; SetTimer(m_hwnd, kVpsTimer, 1000, nullptr); VpsTick(); }
         }
         SendUiState();
     } else if (cmd == "vps_stop") {
-        if (m_vpsRunning) { m_vpsRunning = false; m_vpsPending = false; KillTimer(m_hwnd,kVpsTimer); m_store->Execute("UPDATE vps_runs SET status='stopped',finished_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", {std::to_string(m_vpsRunId)}); }
+        if (m_vpsRunning) {
+            m_vpsRunning = false; m_vpsPending = false;
+            if (m_hwnd) KillTimer(m_hwnd,kVpsTimer);
+            if (m_store) {
+                m_store->Execute("UPDATE vps_runs SET status='stopped',finished_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", {std::to_string(m_vpsRunId)});
+                m_vpsDirty = true;
+            }
+        }
         SendUiState();
     } else if (cmd == "vps_export") {
+        if (!m_store) return;
         auto rows=m_store->Query("SELECT seq,utc,elapsed_ms,disconnected,ok,detail FROM vps_checks WHERE run_id=(SELECT id FROM vps_runs ORDER BY id DESC LIMIT 1) ORDER BY seq", {});
         if (rows.success) {
             std::filesystem::path path=m_dataRoot; path /= L"vps-test-results.json";
@@ -1677,9 +1753,10 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         if (acct.label.empty()) acct.label = acct.phone.empty() ? L"Account" : acct.phone;
         if (acct.site != L"football" && acct.site != L"betano") acct.site = L"sportybet";
         SaveAccount(acct, [this](bool ok, int64_t id) {
+            SendToUi(std::string("{\"type\":\"account_saved\",\"ok\":") + (ok ? "true" : "false") +
+                     ",\"id\":" + std::to_string(id) + "}");
             SendToUi(std::string("{\"type\":\"toast\",\"message\":\"") +
                      (ok ? "Account saved" : "Could not save account") + "\"}");
-            (void)id;
         });
     } else if (cmd == "delete_account") {
         DeleteAccount(getInt("accountId", 0));
@@ -1699,31 +1776,27 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         std::string_view key;
         if (doc["key"].get_string().get(key) != simdjson::SUCCESS) return;
         std::string k(key);
-        bool any = false;
-        if (k == "syncScroll") { m_settings.syncScroll = getBool("value", true); any = true; }
-        else if (k == "directBet") { m_settings.directBet = getBool("value", true); any = true; }
-        else if (k == "autoLogin") { m_settings.autoLogin = getBool("value", true); any = true; }
-        else if (k == "autoRebet") { m_settings.autoRebet = getBool("value", false); any = true; }
-        else if (k == "maxStake") { m_settings.maxStake = getNum("value", 0); any = true; }
-        else if (k == "minStake") { m_settings.minStake = getNum("value", 0); any = true; }
-        else if (k == "profitCap") { m_settings.profitCap = getNum("value", 0); any = true; }
-        else if (k == "rebetEnabled") { m_settings.rebetEnabled = getBool("value", false); any = true; }
-        else if (k == "resetIntervalMs") { m_settings.resetIntervalMs = static_cast<int>(getNum("value", 400)); any = true; }
-        if (!any) return;
+        std::string storeKey;
+        std::string storeVal;
+        auto nonNeg = [](double v) { return (std::isfinite(v) && v >= 0.0) ? v : 0.0; };
+        if (k == "syncScroll") { m_settings.syncScroll = getBool("value", true); storeKey = "sync_scroll"; storeVal = m_settings.syncScroll ? "1" : "0"; }
+        else if (k == "directBet") { m_settings.directBet = getBool("value", true); storeKey = "direct_bet"; storeVal = m_settings.directBet ? "1" : "0"; }
+        else if (k == "autoLogin") { m_settings.autoLogin = getBool("value", true); storeKey = "auto_login"; storeVal = m_settings.autoLogin ? "1" : "0"; }
+        else if (k == "autoRebet") { m_settings.autoRebet = getBool("value", false); storeKey = "auto_reset"; storeVal = m_settings.autoRebet ? "1" : "0"; }
+        else if (k == "maxStake") { m_settings.maxStake = nonNeg(getNum("value", 0)); storeKey = "max_stake"; storeVal = std::to_string(m_settings.maxStake); }
+        else if (k == "minStake") { m_settings.minStake = nonNeg(getNum("value", 0)); storeKey = "min_stake"; storeVal = std::to_string(m_settings.minStake); }
+        else if (k == "profitCap") { m_settings.profitCap = nonNeg(getNum("value", 0)); storeKey = "profit_cap"; storeVal = std::to_string(m_settings.profitCap); }
+        else if (k == "rebetEnabled") { m_settings.rebetEnabled = getBool("value", false); storeKey = "rebet"; storeVal = m_settings.rebetEnabled ? "1" : "0"; }
+        else if (k == "resetIntervalMs") {
+            const double raw = getNum("value", 400);
+            m_settings.resetIntervalMs = std::clamp(static_cast<int>(std::isfinite(raw) ? raw : 400.0), 40, 60000);
+            storeKey = "reset_ms";
+            storeVal = std::to_string(m_settings.resetIntervalMs);
+        }
+        else return;
 
         if (m_store) {
-            auto put = [this, &k](const std::string& v) {
-                m_store->SetConfig("sportly_mv_" + k, v);
-            };
-            if (k == "syncScroll") put(m_settings.syncScroll ? "1" : "0");
-            else if (k == "directBet") put(m_settings.directBet ? "1" : "0");
-            else if (k == "autoLogin") put(m_settings.autoLogin ? "1" : "0");
-            else if (k == "autoRebet") put(m_settings.autoRebet ? "1" : "0");
-            else if (k == "maxStake") put(std::to_string(m_settings.maxStake));
-            else if (k == "minStake") put(std::to_string(m_settings.minStake));
-            else if (k == "profitCap") put(std::to_string(m_settings.profitCap));
-            else if (k == "rebetEnabled") put(m_settings.rebetEnabled ? "1" : "0");
-            else if (k == "resetIntervalMs") put(std::to_string(m_settings.resetIntervalMs));
+            m_store->SetConfig("sportly_mv_" + storeKey, storeVal);
         }
         for (auto& p : m_panels) ApplyRulesToPanel(p.get());
         SendUiState();
@@ -1752,6 +1825,9 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
             if (url.rfind(L"https://", 0) != 0) return false;
             auto end = url.find_first_of(L"/:?#", 8);
             auto host = url.substr(8, end == std::wstring::npos ? end : end - 8);
+            std::transform(host.begin(), host.end(), host.begin(), [](wchar_t ch) {
+                return static_cast<wchar_t>(std::towlower(static_cast<wint_t>(ch)));
+            });
             return host == domain || (host.size() > domain.size() &&
                 host.ends_with(L"." + domain));
         };
@@ -1850,6 +1926,7 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
             panel->ready = true;
             panel->status = L"online";
             ApplyRulesToPanel(panel);
+            PushZoomToPanel(panel);
             SendUiState();
         } else if (type == "event") {
             std::string_view ev;
@@ -1906,15 +1983,16 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
 }
 
 void SportlyWorkspace::SyncScroll(SportlyPanel* source, double y) {
+    if (!std::isfinite(y)) return;
     static ULONGLONG last = 0;
     ULONGLONG now = GetTickCount64();
     if (now - last < 45) return;
     last = now;
 
-    int iy = static_cast<int>(y);
+    int iy = static_cast<int>(std::clamp(y, 0.0, 10000000.0));
     std::string msg = "{\"cmd\":\"scroll_to\",\"y\":" + std::to_string(iy) + "}";
     for (auto& p : m_panels) {
-        if (p.get() == source) continue;
+        if (!p || p.get() == source) continue;
         SendToPanel(p.get(), msg);
     }
 }
@@ -1938,8 +2016,11 @@ void SportlyWorkspace::SendUiState() {
 
 void SportlyWorkspace::VpsResult(bool ok, const std::string& detail) {
     if (!m_vpsRunning) return;
-    m_store->Execute("INSERT INTO vps_checks(run_id,seq,utc,elapsed_ms,disconnected,ok,detail) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,?,?,?)",
-        {std::to_string(m_vpsRunId),std::to_string(++m_vpsSequence),std::to_string(GetTickCount64()-m_vpsStarted),m_vpsDisconnected ? "1" : "0",ok ? "1" : "0",detail});
+    if (m_store) {
+        m_store->Execute("INSERT INTO vps_checks(run_id,seq,utc,elapsed_ms,disconnected,ok,detail) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,?,?,?)",
+            {std::to_string(m_vpsRunId),std::to_string(++m_vpsSequence),std::to_string(GetTickCount64()-m_vpsStarted),m_vpsDisconnected ? "1" : "0",ok ? "1" : "0",detail});
+        m_vpsDirty = true;
+    }
     SendUiState();
 }
 
@@ -1947,8 +2028,12 @@ void SportlyWorkspace::VpsTick() {
     if (!m_vpsRunning) return;
     const ULONGLONG now = GetTickCount64();
     if (m_vpsMinutes > 0 && now-m_vpsStarted >= static_cast<ULONGLONG>(m_vpsMinutes)*60000) {
-        m_vpsRunning=false; m_vpsPending=false; KillTimer(m_hwnd,kVpsTimer);
-        m_store->Execute("UPDATE vps_runs SET status='finished',finished_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",{std::to_string(m_vpsRunId)});
+        m_vpsRunning=false; m_vpsPending=false;
+        if (m_hwnd) KillTimer(m_hwnd,kVpsTimer);
+        if (m_store) {
+            m_store->Execute("UPDATE vps_runs SET status='finished',finished_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",{std::to_string(m_vpsRunId)});
+            m_vpsDirty = true;
+        }
         SendUiState(); return;
     }
     if (m_vpsPending) {
@@ -1959,20 +2044,21 @@ void SportlyWorkspace::VpsTick() {
     m_vpsPending=true; m_vpsPendingAt=now;
     if (!m_topWebView) { m_vpsPending=false; VpsResult(false,"browser unavailable"); return; }
     // The control deck contains an inert fixture. CDP sends trusted input to it.
+    auto alive = m_alive;
     const std::wstring setup=L"(function(){var x=document.getElementById('vpsFixture');if(!x){x=document.createElement('input');x.id='vpsFixture';x.style.cssText='position:absolute;left:2px;top:2px;width:8px;height:8px;opacity:.01';document.body.appendChild(x)}x.value='';x.focus();return true})()";
     m_topWebView->ExecuteScript(setup.c_str(),
-        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([this](HRESULT hr,LPCWSTR) -> HRESULT {
-            if (!m_vpsRunning || !m_vpsPending) return S_OK;
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([this, alive](HRESULT hr,LPCWSTR) -> HRESULT {
+            if (!*alive || !m_vpsRunning || !m_vpsPending) return S_OK;
             if (FAILED(hr)) { m_vpsPending=false; VpsResult(false,"fixture setup failed"); return S_OK; }
             const wchar_t* method=L"Input.dispatchKeyEvent";
             const wchar_t* params=L"{\"type\":\"char\",\"text\":\"v\"}";
             m_topWebView->CallDevToolsProtocolMethod(method,params,
-                Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([this](HRESULT inputHr,LPCWSTR) -> HRESULT {
-                    if (!m_vpsRunning || !m_vpsPending) return S_OK;
+                Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([this, alive](HRESULT inputHr,LPCWSTR) -> HRESULT {
+                    if (!*alive || !m_vpsRunning || !m_vpsPending) return S_OK;
                     if (FAILED(inputHr)) { m_vpsPending=false; VpsResult(false,"browser input failed"); return S_OK; }
                     m_topWebView->ExecuteScript(L"document.getElementById('vpsFixture')?.value==='v'",
-                        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([this](HRESULT verifyHr,LPCWSTR value) -> HRESULT {
-                            if (!m_vpsRunning || !m_vpsPending) return S_OK;
+                        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([this, alive](HRESULT verifyHr,LPCWSTR value) -> HRESULT {
+                            if (!*alive || !m_vpsRunning || !m_vpsPending) return S_OK;
                             m_vpsPending=false;
                             VpsResult(SUCCEEDED(verifyHr) && value && wcscmp(value,L"true")==0,
                                       SUCCEEDED(verifyHr) && value && wcscmp(value,L"true")==0 ? "browser input verified" : "browser input mismatch");
@@ -1985,13 +2071,17 @@ void SportlyWorkspace::VpsTick() {
 }
 
 std::string SportlyWorkspace::BuildVpsJson() {
-    auto run=m_store->Query("SELECT id,started_utc,finished_utc,status,duration_min FROM vps_runs ORDER BY id DESC LIMIT 1",{});
-    auto checks=m_store->Query("SELECT seq,utc,elapsed_ms,disconnected,ok,detail FROM vps_checks WHERE run_id=(SELECT id FROM vps_runs ORDER BY id DESC LIMIT 1) ORDER BY seq DESC LIMIT 30",{});
-    auto stats=m_store->Query("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END),0) AS failures, COALESCE(SUM(CASE WHEN disconnected=1 THEN 1 ELSE 0 END),0) AS disconnected_checks, COALESCE(MAX(gap),0) AS max_gap_ms, COALESCE(MAX(CASE WHEN disconnected=1 THEN elapsed_ms END)-MIN(CASE WHEN disconnected=1 THEN elapsed_ms END),0) AS disconnected_span_ms FROM (SELECT ok,disconnected,elapsed_ms-LAG(elapsed_ms) OVER (ORDER BY seq) AS gap FROM vps_checks WHERE run_id=(SELECT id FROM vps_runs ORDER BY id DESC LIMIT 1))",{});
-    return "{\"running\":"+std::string(m_vpsRunning?"true":"false")+
-      ",\"stats\":"+(stats.success?stats.jsonResult:"[]")+
-      ",\"run\":"+(run.success?run.jsonResult:"[]")+
-      ",\"checks\":"+(checks.success?checks.jsonResult:"[]")+"}";
+    if (!m_store) return "{\"running\":false,\"stats\":[],\"run\":[],\"checks\":[]}";
+    if (m_vpsDirty || m_vpsCacheJson.empty()) {
+        auto run=m_store->Query("SELECT id,started_utc,finished_utc,status,duration_min FROM vps_runs ORDER BY id DESC LIMIT 1",{});
+        auto checks=m_store->Query("SELECT seq,utc,elapsed_ms,disconnected,ok,detail FROM vps_checks WHERE run_id=(SELECT id FROM vps_runs ORDER BY id DESC LIMIT 1) ORDER BY seq DESC LIMIT 30",{});
+        auto stats=m_store->Query("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END),0) AS failures, COALESCE(SUM(CASE WHEN disconnected=1 THEN 1 ELSE 0 END),0) AS disconnected_checks, COALESCE(MAX(gap),0) AS max_gap_ms, COALESCE(MAX(CASE WHEN disconnected=1 THEN elapsed_ms END)-MIN(CASE WHEN disconnected=1 THEN elapsed_ms END),0) AS disconnected_span_ms FROM (SELECT ok,disconnected,elapsed_ms-LAG(elapsed_ms) OVER (ORDER BY seq) AS gap FROM vps_checks WHERE run_id=(SELECT id FROM vps_runs ORDER BY id DESC LIMIT 1))",{});
+        m_vpsCacheJson = "\"stats\":"+(stats.success?stats.jsonResult:"[]")+
+          ",\"run\":"+(run.success?run.jsonResult:"[]")+
+          ",\"checks\":"+(checks.success?checks.jsonResult:"[]");
+        m_vpsDirty = false;
+    }
+    return "{\"running\":"+std::string(m_vpsRunning?"true":"false")+","+m_vpsCacheJson+"}";
 }
 
 std::string SportlyWorkspace::BuildStateJson() {
@@ -2049,11 +2139,11 @@ std::string SportlyWorkspace::BuildPanelsJson() {
            << "\",\"url\":\"" << JsonEscape(p->url)
            << "\",\"title\":\"" << JsonEscape(p->title)
            << "\",\"status\":\"" << JsonEscape(p->status)
-           << "\",\"balance\":" << p->balance
+           << "\",\"balance\":" << FiniteOrZero(p->balance)
            << ",\"odds\":[";
         for (size_t k = 0; k < p->odds.size(); ++k) {
             if (k) ss << ",";
-            ss << p->odds[k];
+            ss << FiniteOrZero(p->odds[k]);
         }
         ss << "],\"betMs\":" << p->lastBetMs
            << ",\"rttMs\":" << p->lastRoundTripMs
@@ -2071,11 +2161,11 @@ std::string SportlyWorkspace::BuildSettingsJson() {
        << ",\"directBet\":" << (m_settings.directBet ? "true" : "false")
        << ",\"autoLogin\":" << (m_settings.autoLogin ? "true" : "false")
        << ",\"loadEngineExtension\":" << (m_settings.loadEngineExtension ? "true" : "false")
-       << ",\"maxStake\":" << m_settings.maxStake
-       << ",\"minStake\":" << m_settings.minStake
-       << ",\"profitCap\":" << m_settings.profitCap
+       << ",\"maxStake\":" << FiniteOrZero(m_settings.maxStake)
+       << ",\"minStake\":" << FiniteOrZero(m_settings.minStake)
+       << ",\"profitCap\":" << FiniteOrZero(m_settings.profitCap)
        << ",\"rebetEnabled\":" << (m_settings.rebetEnabled ? "true" : "false")
-       << ",\"resetIntervalMs\":" << m_settings.resetIntervalMs
+       << ",\"resetIntervalMs\":" << std::clamp(m_settings.resetIntervalMs, 40, 60000)
        << ",\"autoRebet\":" << (m_settings.autoRebet ? "true" : "false")
        << "}";
     return ss.str();

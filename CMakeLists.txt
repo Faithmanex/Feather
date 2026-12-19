@@ -26,24 +26,24 @@ set(FEATHER_SOURCES
 
 add_executable(feather WIN32 ${FEATHER_SOURCES})
 
+target_compile_definitions(feather PRIVATE
+    UNICODE
+    _UNICODE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    _CRT_SECURE_NO_WARNINGS
+    SQLITE_DEFAULT_WAL_SYNCHRONOUS=1
+    SQLITE_OMIT_LOAD_EXTENSION
+    SQLITE_OMIT_DEPRECATED
+    SQLITE_THREADSAFE=1
+    SIMDJSON_DEVELOPMENT_CHECKS=0
+)
+
 # MSVC Optimizations for minimal footprint (<400 KB) and max performance
 if(MSVC)
     target_compile_options(feather PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:/O2 /Oi /Ot /GL /Gy /GR- /EHsc /W4 /permissive->
         $<$<COMPILE_LANGUAGE:C>:/O2 /Oi /Ot /GL /Gy /W3>
-    )
-
-    target_compile_definitions(feather PRIVATE
-        UNICODE
-        _UNICODE
-        WIN32_LEAN_AND_MEAN
-        NOMINMAX
-        _CRT_SECURE_NO_WARNINGS
-        SQLITE_DEFAULT_WAL_SYNCHRONOUS=1
-        SQLITE_OMIT_LOAD_EXTENSION
-        SQLITE_OMIT_DEPRECATED
-        SQLITE_THREADSAFE=1
-        SIMDJSON_DEVELOPMENT_CHECKS=0
     )
 
     target_link_options(feather PRIVATE

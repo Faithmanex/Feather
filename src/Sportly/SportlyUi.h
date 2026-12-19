@@ -152,6 +152,7 @@ constexpr std::string_view kSportlyUiPart1 = R"HTML(<!DOCTYPE html>
   .pill{font-size:10px;padding:1px 6px;border-radius:999px;background:#1a2634;color:var(--muted)}
   .pill.sporty{background:#0f2e1e;color:#6ee7a8}
   .pill.football{background:#0e2436;color:#7dd3fc}
+  .pill.betano{background:#30210b;color:#fcd34d}
 
   /* ================= MODERN THEME LAYER ================= */
   :root{
@@ -319,7 +320,6 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
           <datalist id="betanoLocations">
             <option value="https://www.betano.ng/"></option>
             <option value="https://www.betano.com.gh/"></option>
-            <option value="https://www.betano.co.uk/"></option>
             <option value="https://www.betano.com.mx/"></option>
             <option value="https://www.betano.ca/"></option>
             <option value="https://www.betano.pt/"></option>
@@ -434,7 +434,7 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
       <div class="itemTop">
         <span class="dot ${dot}"></span>
         <span class="name" title="${esc(label)}">${esc(label)}</span>
-        <span class="pill ${p.site === "football" ? "football" : "sporty"}">${siteName(p.site)}</span>
+        <span class="pill ${p.site === "football" ? "football" : (p.site === "betano" ? "betano" : "sporty")}">${siteName(p.site)}</span>
         <span class="spacer"></span>
         <span class="meta">${esc(p.balance ? ngn(p.balance) : "")}</span>
       </div>
@@ -463,7 +463,7 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
     return `<div class="item">
       <div class="itemTop">
         <span class="name" title="${esc(a.label || ("Account " + a.id))}">${esc(a.label || ("Account " + a.id))}</span>
-        <span class="pill ${a.site === "football" ? "football" : "sporty"}">${siteName(a.site)}</span>
+        <span class="pill ${a.site === "football" ? "football" : (a.site === "betano" ? "betano" : "sporty")}">${siteName(a.site)}</span>
         <span class="spacer"></span>
         <span class="meta">${esc(a.phone)}</span>
       </div>
@@ -492,6 +492,9 @@ constexpr std::string_view kSportlyUiPart2 = R"HTML(
       if (focusedPanel && (focusedPanel.panelId !== addressPanelId || document.activeElement !== $("url"))) {
         $("url").value = focusedPanel.url || "";
         addressPanelId = focusedPanel.panelId;
+      } else if (!focusedPanel && addressPanelId !== 0) {
+        if (document.activeElement !== $("url")) $("url").value = "";
+        addressPanelId = 0;
       }
       $("panelCount").textContent = panels.length;
       const total = panels.reduce((n,p)=>n + Number(p.balance||0), 0);
@@ -594,8 +597,13 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
       if (del.dataset.confirm !== "1") {
         del.dataset.confirm = "1";
         del.textContent = "Confirm";
-        setTimeout(() => { del.dataset.confirm = "0"; del.textContent = "Delete"; }, 10000);
+        if (del._resetTimer) clearTimeout(del._resetTimer);
+        del._resetTimer = setTimeout(() => { del.dataset.confirm = "0"; del.disabled = false; del.textContent = "Delete"; }, 10000);
       } else {
+        if (del._resetTimer) clearTimeout(del._resetTimer);
+        del.disabled = true;
+        del.textContent = "Deleting\u2026";
+        del._resetTimer = setTimeout(() => { del.dataset.confirm = "0"; del.disabled = false; del.textContent = "Delete"; }, 15000);
         post({cmd:"delete_account", accountId:id});
       }
     }
@@ -680,13 +688,12 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
         return;
       }
       post({cmd:"save_account", id:Number($("accountForm").dataset.editId||0), label, phone, password, site, url});
-      clearForm();
     };
     $("acctCancel").onclick = clearForm;
     $("acctSite").addEventListener("change", () => {
       $("acctUrl").value = {
         sportybet: "https://www.sportybet.com/m",
-        football: "https://www.football.com/m/ng",
+        football: "https://www.football.com/ng/m",
         betano: "https://www.betano.ng/"
       }[$("acctSite").value];
       updateAccountFields();
@@ -770,14 +777,19 @@ constexpr std::string_view kSportlyUiPart3 = R"HTML(
         $("vpsStatus").textContent = run ?
           `${verdict} | ${stats.total || 0} checks | ${stats.failures || 0} failed` :
           "Disconnect Remote Desktop to record automatically.";
+        const vpsActive = !!state.vps.running;
+        $("vpsQuick").disabled = vpsActive;
+        $("vpsFull").disabled = vpsActive;
+        $("vpsStop").disabled = !vpsActive;
         $("vpsResults").innerHTML = checks.map(c =>
           `<div>${esc(c.utc)} UTC | ${c.disconnected ? "Disconnected" : "Connected"} | ${c.ok ? "PASS" : "FAIL"} | ${esc(c.detail)}</div>`
         ).join("") || "No checks yet.";
       }
-      if (m.focusId) state.focusId = m.focusId;
-      else if (!state.focusId && state.panels.length) state.focusId = state.panels[0].panelId;
-      if (VIEW === "side" && !state.focusId && state.panels.length) state.focusId = state.panels[0].panelId;
+      state.focusId = m.focusId || 0;
+      if (!state.focusId && state.panels.length) state.focusId = state.panels[0].panelId;
       render();
+    } else if (m.type === "account_saved") {
+      if (m.ok && VIEW === "side") clearForm();
     } else if (m.type === "edit_account") {
       $("acctLabel").value = m.label || "";
       $("acctPhone").value = m.phone || "";

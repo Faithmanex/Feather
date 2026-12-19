@@ -60,7 +60,7 @@ const LIVE_MATCHES = [...FOOTBALL_MATCHES, "https://*.bet365.com/*", ...BETANO_M
 // Multi-game tabs: every game opens in its own tab. A signal is delivered ONLY
 // to the tab whose game name matches the signal's fixture. No fallback: if no
 // open tab matches the fixture, the signal is dropped.
-const NAME_STOP = new Set(["vs", "v", "fc", "cf", "afc", "sc", "ac", "club", "the", "and", "limited", "ltd", "inc", "sa", "cd", "ca", "de", "do", "da", "of"]);
+const NAME_STOP = new Set(["vs", "v", "fc", "cf", "afc", "sc", "ac", "club", "the", "and", "limited", "ltd", "inc", "sa", "cd", "ca", "de", "do", "da", "of", "al"]);
 const _norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 const _tokens = (s) => _norm(s).split(" ").filter((t) => t.length > 1 && !NAME_STOP.has(t));
 function _grams(s) {
@@ -76,6 +76,18 @@ function _dice(a, b) {
   for (const g of A) if (B.has(g)) hit++;
   return (2 * hit) / (A.size + B.size);
 }
+function _editSim(a, b) {
+  const A = _norm(a).replace(/ /g, ""), B = _norm(b).replace(/ /g, "");
+  if (!A || !B) return 0;
+  let row = Array.from({ length: B.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= A.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= B.length; j++)
+      next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (A[i - 1] !== B[j - 1] ? 1 : 0));
+    row = next;
+  }
+  return 1 - row[B.length] / Math.max(A.length, B.length);
+}
 // Name similarity that tolerates different spellings/suffixes of the same club
 // but still separates completely different fixtures.
 function _tokenSim(a, b) {
@@ -84,8 +96,8 @@ function _tokenSim(a, b) {
   if (A === B) return 1;
   if (A.length >= 4 && B.length >= 4 && (A.startsWith(B) || B.startsWith(A))) return 0.9;
   // Only a genuinely similar spelling counts; unrelated names must score 0.
-  const d = A.length >= 4 && B.length >= 4 ? _dice(A, B) : 0;
-  return d >= 0.55 ? d : 0;
+  const d = A.length >= 4 && B.length >= 4 ? Math.max(_dice(A, B), _editSim(A, B)) : 0;
+  return d >= 0.6 ? d : 0;
 }
 function _teamSim(a, b) {
   const A = _tokens(a), B = _tokens(b);
@@ -113,9 +125,9 @@ function fixtureNameTokens(payload) {
 function _urlTeams(u) {
   try {
     const path = decodeURIComponent(new URL(String(u || "")).pathname);
-    const m = path.match(/\/([^/]+)_vs_([^/]+)(?:\/|$)/i);
+    const m = path.match(/\/([^/]+?)(?:[-_]vs[-_]|[-_]v[-_])([^/]+?)(?:\/|\.html|$)/i);
     if (!m) return [];
-    return [m[1].replace(/_/g, " "), m[2].replace(/_/g, " ")];
+    return [m[1].replace(/[-_]+/g, " ").trim(), m[2].replace(/[-_]+/g, " ").trim()];
   } catch (e) { return []; }
 }
 function pickFixtureTabs(list, payload) {
@@ -253,7 +265,7 @@ function relayGoal(payload) {
       return;
     }
     for (const target of targets) {
-      try { chrome.tabs.sendMessage(target.id, { type: "GOAL_ALERT", ...payload }); } catch (e) {}
+      try { chrome.tabs.sendMessage(target.id, { type: "GOAL_ALERT", ...payload }, () => void chrome.runtime.lastError); } catch (e) {}
     }
     // Bring the best matching tab to the front so the operator is ready.
     try {
@@ -276,7 +288,7 @@ function relayClock(payload) {
   chrome.tabs.query({ url: FOOTBALL_MATCHES }, (tabs) => {
     const targets = pickFixtureTabs(tabs || [], payload);
     for (const target of targets) {
-      try { chrome.tabs.sendMessage(target.id, { type: "CLOCK_ALERT", ...payload }); } catch (e) {}
+      try { chrome.tabs.sendMessage(target.id, { type: "CLOCK_ALERT", ...payload }, () => void chrome.runtime.lastError); } catch (e) {}
     }
   });
 }
@@ -285,7 +297,7 @@ function relayOddsLock(payload) {
   chrome.tabs.query({ url: FOOTBALL_MATCHES }, (tabs) => {
     const targets = pickFixtureTabs(tabs || [], payload);
     for (const target of targets) {
-      try { chrome.tabs.sendMessage(target.id, { type: "ODDS_LOCK_ALERT", ...payload }); } catch (e) {}
+      try { chrome.tabs.sendMessage(target.id, { type: "ODDS_LOCK_ALERT", ...payload }, () => void chrome.runtime.lastError); } catch (e) {}
       if (payload && payload.confirm) {
         try {
           chrome.tabs.update(target.id, { active: true });
@@ -303,7 +315,7 @@ function relayDummy(payload) {
     const list = tabs || [];
     for (const t of list) {
       try {
-        chrome.tabs.sendMessage(t.id, { type: "DUMMY_ALERT", dummy: true, ...payload });
+        chrome.tabs.sendMessage(t.id, { type: "DUMMY_ALERT", dummy: true, ...payload }, () => void chrome.runtime.lastError);
       } catch (e) {}
     }
   });
@@ -371,11 +383,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       for (const t of list) {
         if (sender && sender.tab && t.id === sender.tab.id) continue;
         try {
-          chrome.tabs.sendMessage(t.id, { type: "EXECUTE_STRIKE", team: msg.team });
+          chrome.tabs.sendMessage(t.id, { type: "EXECUTE_STRIKE", team: msg.team }, () => void chrome.runtime.lastError);
+          if (msg.focus !== false) {
+            chrome.tabs.update(t.id, { active: true });
+            if (t.windowId != null) chrome.windows.update(t.windowId, { focused: true });
+          }
         } catch (e) {}
       }
     });
     sendResponse({ ok: true, relayed: true });
+    return true;
+  }
+  if (msg.type === "TAB_CROSS_ATTACK") {
+    chrome.tabs.query({ url: FOOTBALL_MATCHES }, (tabs) => {
+      const list = tabs || [];
+      for (const t of list) {
+        if (sender && sender.tab && t.id === sender.tab.id) continue;
+        try {
+          chrome.tabs.sendMessage(t.id, { type: "EXECUTE_ATTACK", team: msg.team }, () => void chrome.runtime.lastError);
+          if (msg.focus !== false) {
+            chrome.tabs.update(t.id, { active: true });
+            if (t.windowId != null) chrome.windows.update(t.windowId, { focused: true });
+          }
+        } catch (e) {}
+      }
+    });
+    sendResponse({ ok: true, relayed: true });
+    return true;
   }
   if (msg.type === "FORCE_CLEAR_CACHE" || msg.type === "CLEAR_SITE_CACHE") {
     clearSiteCache(() => {

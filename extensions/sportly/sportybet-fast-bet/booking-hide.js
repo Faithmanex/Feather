@@ -21,6 +21,8 @@
   const hide = (el) => {
     if (!el) return;
     try {
+      if (el.getAttribute(ATTR) === "1" && el.style.display === "none" &&
+          el.style.getPropertyPriority("display") === "important") return;
       el.setAttribute(ATTR, "1");
       el.style.setProperty("display", "none", "important");
     } catch (e) {}

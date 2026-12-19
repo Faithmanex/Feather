@@ -106,15 +106,16 @@
       try {
         const rootRole = document.documentElement && (document.documentElement.getAttribute("data-sbfb-role") || document.documentElement.dataset.sbfbRole);
         if (rootRole && (rootRole === "master" || rootRole === "follower" || rootRole === "independent")) return rootRole;
+        const valid = (r) => r === "master" || r === "follower" || r === "independent";
+        const saved = sessionStorage.getItem("sbfb_sync_role");
+        if (sessionStorage.getItem("sbfb_sync_role_manual") === "1" && valid(saved)) {
+          return saved;
+        }
         const urlParams = new URLSearchParams(window.location.search);
         const qRole = urlParams.get("sync_role") || urlParams.get("role");
-        if (qRole && (qRole === "master" || qRole === "follower" || qRole === "independent")) {
+        if (valid(qRole)) {
           sessionStorage.setItem("sbfb_sync_role", qRole);
           return qRole;
-        }
-        const saved = sessionStorage.getItem("sbfb_sync_role");
-        if (sessionStorage.getItem("sbfb_sync_role_manual") === "1" && saved && (saved === "master" || saved === "follower" || saved === "independent")) {
-          return saved;
         }
       } catch (_) {}
       return "independent";

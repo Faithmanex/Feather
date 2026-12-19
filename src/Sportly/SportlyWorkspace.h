@@ -201,6 +201,9 @@ private:
     bool m_vpsAuto{false};
     bool m_vpsPending{false};
     bool m_vpsDisconnected{false};
+    bool m_vpsDirty{true};
+    std::string m_vpsCacheJson;
+    std::shared_ptr<bool> m_alive{std::make_shared<bool>(true)};
     int64_t m_vpsRunId{0};
     int m_vpsSequence{0};
     int m_vpsMinutes{60};

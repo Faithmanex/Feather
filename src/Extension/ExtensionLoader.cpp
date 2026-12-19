@@ -8,6 +8,38 @@
 #include <iomanip>
 
 namespace Feather {
+namespace {
+std::wstring Utf8ToWideLocal(const std::string& s) {
+    if (s.empty()) return {};
+    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+    if (len <= 0) return {};
+    std::wstring out(static_cast<size_t>(len), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
+    return out;
+}
+
+bool IsSafeRelativePath(const std::string& rel) {
+    if (rel.empty()) return false;
+    if (rel[0] == '/' || rel[0] == '\\') return false;
+    if (rel.find(':') != std::string::npos) return false;
+    size_t start = 0;
+    while (start <= rel.size()) {
+        size_t sep = rel.find_first_of("/\\", start);
+        size_t len = (sep == std::string::npos) ? rel.size() - start : sep - start;
+        if (rel.compare(start, len, "..") == 0) return false;
+        if (sep == std::string::npos) break;
+        start = sep + 1;
+    }
+    return true;
+}
+
+std::wstring ReadUtf8FileAsWide(const std::wstring& path) {
+    std::ifstream file(path.c_str(), std::ios::binary);
+    if (!file.is_open()) return {};
+    std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return Utf8ToWideLocal(bytes);
+}
+} // namespace
 
 ExtensionLoader::ExtensionLoader() = default;
 ExtensionLoader::~ExtensionLoader() = default;
@@ -188,19 +220,18 @@ bool ExtensionLoader::LoadFromDirectory(const std::wstring& directoryPath) {
     }
 
     // Load blocklist if specified
-    if (!m_manifest.blockDomainsFile.empty()) {
-        std::wstring blocklistPath = directoryPath + L"\\" + std::wstring(m_manifest.blockDomainsFile.begin(), m_manifest.blockDomainsFile.end());
-        std::wifstream blFile(blocklistPath.c_str());
-        if (blFile.is_open()) {
-            std::wstring domain;
-            while (std::getline(blFile, domain)) {
-                size_t first = domain.find_first_not_of(L" \t\r\n");
-                if (first == std::wstring::npos) continue;
-                size_t last = domain.find_last_not_of(L" \t\r\n");
-                std::wstring clean = domain.substr(first, (last - first + 1));
-                if (!clean.empty() && clean[0] != L'#') {
-                    m_blockedDomains.insert(clean);
-                }
+    if (!m_manifest.blockDomainsFile.empty() && IsSafeRelativePath(m_manifest.blockDomainsFile)) {
+        std::wstring blocklistPath = directoryPath + L"\\" + Utf8ToWideLocal(m_manifest.blockDomainsFile);
+        std::wstring blContent = ReadUtf8FileAsWide(blocklistPath);
+        std::wistringstream blStream(blContent);
+        std::wstring domain;
+        while (std::getline(blStream, domain)) {
+            size_t first = domain.find_first_not_of(L" \t\r\n");
+            if (first == std::wstring::npos) continue;
+            size_t last = domain.find_last_not_of(L" \t\r\n");
+            std::wstring clean = domain.substr(first, (last - first + 1));
+            if (!clean.empty() && clean[0] != L'#') {
+                m_blockedDomains.insert(clean);
             }
         }
     }
@@ -211,10 +242,10 @@ bool ExtensionLoader::LoadFromDirectory(const std::wstring& directoryPath) {
     // Read and merge user scripts
     std::wstring combinedScripts;
     for (const auto& relScript : m_manifest.scripts) {
-        std::wstring scriptPath = directoryPath + L"\\" + std::wstring(relScript.begin(), relScript.end());
-        std::wifstream sFile(scriptPath.c_str());
-        if (sFile.is_open()) {
-            std::wstring content((std::istreambuf_iterator<wchar_t>(sFile)), std::istreambuf_iterator<wchar_t>());
+        if (!IsSafeRelativePath(relScript)) continue;
+        std::wstring scriptPath = directoryPath + L"\\" + Utf8ToWideLocal(relScript);
+        std::wstring content = ReadUtf8FileAsWide(scriptPath);
+        if (!content.empty()) {
             combinedScripts += content;
             combinedScripts += L"\n";
         }

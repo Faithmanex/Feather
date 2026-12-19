@@ -9,7 +9,7 @@
     const saved = sessionStorage.getItem("sportly_sp_key");
     if (saved) {
       last = saved;
-      window.postMessage({ source: "sportly-sp-hook", type: "SP_KEY", key: saved }, "*");
+      window.postMessage({ source: "sportly-sp-hook", type: "SP_KEY", key: saved }, location.origin);
     }
   } catch (_) {}
 
@@ -23,7 +23,7 @@
         if (k && k !== last) {
           last = k;
           try { sessionStorage.setItem("sportly_sp_key", k); } catch (_) {}
-          window.postMessage({ source: "sportly-sp-hook", type: "SP_KEY", key: k }, "*");
+          window.postMessage({ source: "sportly-sp-hook", type: "SP_KEY", key: k }, location.origin);
         }
       } catch (_) {}
       return orig.apply(this, arguments);

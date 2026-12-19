@@ -30,7 +30,9 @@ function harness(fetch) {
 
   const rotate=deferred();const r=harness(()=>rotate.promise);
   const stale=r.SB.apiSession();
-  r.events[0]({data:{source:'sportly-sp-hook',type:'SP_KEY',key:Buffer.alloc(16,2).toString('base64')}});
+  r.events[0]({source:{},data:{source:'sportly-sp-hook',type:'SP_KEY',key:Buffer.alloc(16,9).toString('base64')}});
+  assert.notEqual(r.S._apiKeyB64,Buffer.alloc(16,9).toString('base64'),'cross-frame spoofed SP_KEY ignored');
+  r.events[0]({source:vm.runInContext('window',r.c),data:{source:'sportly-sp-hook',type:'SP_KEY',key:Buffer.alloc(16,2).toString('base64')}});
   rotate.resolve({json:async()=>({bizCode:10000,data:{transId:'old'}})});
   await assert.rejects(stale,/key changed/);assert.equal(r.S._apiSess,null);
 

@@ -107,3 +107,18 @@ Followers never self-order on raw goal/odds-lock signals; they wait for the
 master's API signal, so there is no double bet. Betano goal/clock/odds-lock
 signals are relayed to football.com panels too, filtered to the fixture
 each panel is showing.
+
+## Future implementations (required)
+
+- **Confirm non-NG Football.com API endpoints before using GH/KE accounts**:
+  `content.js` dynamically maps `FC_COUNTRY` (`ng`/`gh`/`ke`) into `API_HDRS.operid` (`8`/`7`/`1`),
+  but all five API calls remain hardcoded to `/api/ng/`:
+  - `content.js:4289` — `/api/ng/base/cipher`
+  - `content.js:4363` — `/api/ng/factsCenter/event`
+  - `content.js:4379` — `/api/ng/factsCenter/wapConfigurableIndex${kind}Events`
+  - `content.js:4390` — `/api/ng/factsCenter/sportList`
+  - `content.js:4741` — `/api/ng/orders/order`
+  In addition, `src/Sportly/SportlyWorkspace.cpp:1388` (`FillLogin`) hardcodes `https://www.football.com/ng/m/`
+  (and `https://www.sportybet.com/ng/m/`). Verify the live GH/KE endpoint paths and login entry URLs before
+  enabling non-NG accounts.
+

@@ -13,7 +13,7 @@
       sessionStorage.setItem("sportly_sp_key", k);
     } catch (_) {}
     try {
-      window.postMessage({ source: "sportly-fc-hook", type: "FC_KEY", key: k }, "*");
+      window.postMessage({ source: "sportly-fc-hook", type: "FC_KEY", key: k }, location.origin);
     } catch (_) {}
   };
 
@@ -21,7 +21,7 @@
     const saved = sessionStorage.getItem("sportly_fc_key") || sessionStorage.getItem("sportly_sp_key");
     if (saved) {
       last = saved;
-      window.postMessage({ source: "sportly-fc-hook", type: "FC_KEY", key: saved }, "*");
+      window.postMessage({ source: "sportly-fc-hook", type: "FC_KEY", key: saved }, location.origin);
     }
   } catch (_) {}
 

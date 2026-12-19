@@ -1,9 +1,39 @@
 #include "Storage/SqliteStore.h"
 #include <windows.h>
+#include <cmath>
+#include <cstdio>
 #include <sstream>
 #include <iostream>
 
 namespace Feather {
+namespace {
+void AppendJsonString(std::ostringstream& json, const char* text) {
+    json << '"';
+    if (text) {
+        for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
+            switch (*p) {
+                case '"': json << "\\\""; break;
+                case '\\': json << "\\\\"; break;
+                case '\b': json << "\\b"; break;
+                case '\f': json << "\\f"; break;
+                case '\n': json << "\\n"; break;
+                case '\r': json << "\\r"; break;
+                case '\t': json << "\\t"; break;
+                default:
+                    if (*p < 0x20) {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "\\u%04x", *p);
+                        json << buf;
+                    } else {
+                        json << static_cast<char>(*p);
+                    }
+                    break;
+            }
+        }
+    }
+    json << '"';
+}
+} // namespace
 
 SqliteStore::SqliteStore() = default;
 
@@ -37,6 +67,7 @@ bool SqliteStore::Open(const std::wstring& dbPath) {
     }
 
     // High performance PRAGMAs: WAL mode, synchronous=NORMAL, in-memory temp tables
+    sqlite3_busy_timeout(m_db, 5000);
     sqlite3_exec(m_db, "PRAGMA journal_mode = WAL;", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "PRAGMA synchronous = NORMAL;", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "PRAGMA temp_store = MEMORY;", nullptr, nullptr, nullptr);
@@ -187,32 +218,23 @@ DbResult SqliteStore::Query(std::string_view sql, const std::vector<std::string>
         for (int i = 0; i < colCount; ++i) {
             if (i > 0) json << ",";
             const char* colName = sqlite3_column_name(stmt, i);
-            json << "\"" << (colName ? colName : "") << "\":";
+            AppendJsonString(json, colName ? colName : "");
+            json << ":";
 
             int colType = sqlite3_column_type(stmt, i);
             switch (colType) {
                 case SQLITE_INTEGER:
                     json << sqlite3_column_int64(stmt, i);
                     break;
-                case SQLITE_FLOAT:
-                    json << sqlite3_column_double(stmt, i);
+                case SQLITE_FLOAT: {
+                    const double d = sqlite3_column_double(stmt, i);
+                    if (std::isfinite(d)) json << d;
+                    else json << "null";
                     break;
+                }
                 case SQLITE_TEXT: {
                     const unsigned char* text = sqlite3_column_text(stmt, i);
-                    json << "\"";
-                    if (text) {
-                        for (const char* p = reinterpret_cast<const char*>(text); *p; ++p) {
-                            if (*p == '"') json << "\\\"";
-                            else if (*p == '\\') json << "\\\\";
-                            else if (*p == '\b') json << "\\b";
-                            else if (*p == '\f') json << "\\f";
-                            else if (*p == '\n') json << "\\n";
-                            else if (*p == '\r') json << "\\r";
-                            else if (*p == '\t') json << "\\t";
-                            else json << *p;
-                        }
-                    }
-                    json << "\"";
+                    AppendJsonString(json, reinterpret_cast<const char*>(text));
                     break;
                 }
                 case SQLITE_NULL:
