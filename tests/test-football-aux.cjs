@@ -13,13 +13,13 @@ const ticketCode = section('  function orderTicket(team, pick, stake)', '  funct
 const eventCode = section('  async function apiEvent(eventId', '  async function apiSelection(team)');
 const auxCode = section('  async function apiAuxSelection(desc)', '  function savedAuxPick()');
 const orderCode = section('  function apiPickValid(pick)', '  // ---------- Keyboard hotkeys ----------');
-const speedCode = section('  const orderNow = () =>', '  async function apiOrder(team)');
+const speedCode = section('  const orderNow = () =>', '  async function apiOrder(team, options)');
 
 const main = { eventId: 'sr:match:1111111', product: 1, sport: 'sr:sport:1', marketId: '8', outcomeId: 'home', odds: '3.00', market: '1st Goal', outcome: 'Home' };
 const aux = { eventId: 'sr:match:2222222', product: 1, sport: 'sr:sport:1', marketId: '1', outcomeId: 'away', odds: '2.00', market: 'Match Result', outcome: 'Away' };
 
 function baseContext() {
-  const ctx = { Date, Math, Number, String, Set, Promise, performance, console,
+  const ctx = { Date, Math, Number, String, Set, Promise, performance, console, queueMicrotask,
     API_STAKE_UNIT: 10000, API_HDRS: {}, S: { cfg: { apiDirect: true, targetProfit: 7000 }, balanceKnown: false, balance: 100,
       _apiLastAt: 0, _orderLatencies: [], _slowAccountAlertAt: 0, syncRole: 'independent' },
     messages: [], logs: [], fetchBodies: [],
@@ -118,6 +118,38 @@ function baseContext() {
   vm.runInContext(speedCode, speed);
   assert.equal(speed.observeOrderLatency(3200), false);
   assert.equal(speed.observeOrderLatency(3400), true);
+
+  // Auto-rebet fires immediately after an accepted API order, skips 600ms
+  // debounce, and works sequentially even when balanceKnown is false and floor is 0.
+  const fcRebet = baseContext();
+  fcRebet.S.cfg.rebetEnabled = true;
+  fcRebet.S.cfg.maxRebets = 2;
+  fcRebet.S.cfg.floorBalance = 0;
+  fcRebet.rebetStake = () => 10;
+  const orderCalls = [];
+  fcRebet.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    orderCalls.push(body.ticket.bets[0].stake.value / 10000);
+    return { text: async () => JSON.stringify({ bizCode: 10000, data: { orderId: 'r-' + orderCalls.length } }) };
+  };
+  assert.equal(await fcRebet.apiOrder('home'), true);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(orderCalls.length, 3, 'initial order + 2 immediate sequential rebets placed');
+  assert.equal(fcRebet.S.rebetCount, 2);
+  assert.equal(fcRebet.S._rebetRunning, false);
+
+  const floorGuard = baseContext();
+  floorGuard.S.cfg.rebetEnabled = true;
+  floorGuard.S.cfg.maxRebets = 2;
+  floorGuard.S.cfg.floorBalance = 50;
+  floorGuard.S.balanceKnown = false;
+  floorGuard.rebetStake = () => 10;
+  let guardedRebets = 0;
+  floorGuard.apiOrder = async () => { guardedRebets++; return true; };
+  await floorGuard.apiRebetCycle('home', main.eventId);
+  assert.equal(guardedRebets, 0, 'non-zero floorBalance blocks rebet when balance is unknown');
   assert(speed.messages.some(x => x.message.includes('Test this account')));
   speed.observeOrderLatency(700); speed.observeOrderLatency(800); speed.observeOrderLatency(900);
   assert.equal(speed.S.slowAccountWarning, null);

@@ -324,7 +324,7 @@
           <button id="sbfb-pickaway">Pick Away</button>
         </div>
         <div class="sbfb-row sbfb-aux-row"><label>Aux market</label><span id="sbfb-auxshow">Off</span></div>
-        <div class="sbfb-foot"><button id="sbfb-pickaux" title="On the other game's tab, click this and then its outcome">Pick Aux</button><button id="sbfb-clearaux">Clear Aux</button></div>
+        <div class="sbfb-foot"><button id="sbfb-pickaux" title="On the other game's tab, click this and then its outcome">Pick Aux</button><button id="sbfb-clearaux">Clear Aux</button><button id="sbfb-open-betano" title="Open this same live game on Betano">Betano ↗</button></div>
         <div class="sbfb-foot"><label><input type="checkbox" id="sbfb-auxfallback"> Place single if aux unavailable</label></div>
         <div class="sbfb-foot"><label><input type="checkbox" id="sbfb-autoconfirm"> One-shot auto-confirm (1-2-3 / 4-5-6)</label></div>
         <div class="sbfb-foot"><label class="sbfb-danger"><input type="checkbox" id="sbfb-arm-autoconfirm"> Auto-place on goal (real bet)</label></div>
@@ -453,10 +453,65 @@
   let cfgBroadcastTimer = null;
   let cfgBroadcastAt = 0;
 
+  function broadcastAuxPick() {
+    const payload = {
+      auxPick: S.auxPick || null,
+      updatedAt: Number(S._auxUpdatedAt) || Date.now(),
+      _syncNonce: makeSyncNonce()
+    };
+    sendNativeSync("AUX_PICK", payload, S.syncRole || "independent");
+  }
+  SB.broadcastAuxPick = broadcastAuxPick;
+
+  function requestAuxSync() {
+    sendNativeSync("AUX_SYNC_REQ", { _syncNonce: makeSyncNonce() }, S.syncRole || "independent");
+  }
+  SB.requestAuxSync = requestAuxSync;
+
+  function applyAuxPick(auxPick, opts) {
+    const o = opts || {};
+    const incomingTs = Number(o.updatedAt) || 0;
+    const currentTs = Number(S._auxUpdatedAt) || 0;
+    if (currentTs > 0 && (incomingTs === 0 || incomingTs < currentTs)) return false;
+    S.auxPick = auxPick || null;
+    S.auxReady = true;
+    S._auxUpdatedAt = incomingTs > 0 ? incomingTs : Date.now();
+    if (o.fromRelay) S._auxSyncedFromRelay = true;
+    if (o.persist !== false) {
+      try { chrome.storage.local.set({ sbfbAuxPick: S.auxPick, sbfbAuxUpdatedAt: S._auxUpdatedAt }); } catch (_) {}
+    }
+    if (typeof SB.renderAuxInfo === "function") SB.renderAuxInfo();
+    if (o.broadcast) {
+      broadcastAuxPick();
+      if (S.syncRole === "master") queueConfigBroadcast(true);
+    }
+    return true;
+  }
+  SB.applyAuxPick = applyAuxPick;
+
+  function handleAuxSync(payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (syncNonceSeen("_auxSeenNonces", payload._syncNonce)) return;
+    if (!Object.prototype.hasOwnProperty.call(payload, "auxPick")) return;
+    const applied = applyAuxPick(payload.auxPick || null, {
+      updatedAt: Number(payload.updatedAt) || 0,
+      fromRelay: true,
+      persist: true,
+      broadcast: false
+    });
+    if (applied) log(S.auxPick ? `[Aux Sync] Received: ${S.auxPick.marketTitle || ""} · ${S.auxPick.label || ""}` : "[Aux Sync] Cleared from another SportyBet panel");
+  }
+  SB.handleAuxSync = handleAuxSync;
+
   function mirrorSnapshot() {
     let cfg;
     try { cfg = JSON.parse(JSON.stringify(S.cfg)); } catch (_) { cfg = { ...S.cfg }; }
-    return { cfg, tabRole: S.tabRole || "dual" };
+    return {
+      cfg,
+      tabRole: S.tabRole || "dual",
+      auxPick: S.auxPick || null,
+      auxUpdatedAt: Number(S._auxUpdatedAt) || 0
+    };
   }
   SB.mirrorSnapshot = mirrorSnapshot;
 
@@ -535,6 +590,15 @@
       const sel = S.hudEl && S.hudEl.querySelector("#sbfb-tabrole");
       if (sel) sel.value = S.tabRole;
       autoPreArmIfTabRole(false).catch(() => {});
+    }
+
+    if (Object.prototype.hasOwnProperty.call(incoming, "auxPick")) {
+      applyAuxPick(incoming.auxPick || null, {
+        updatedAt: Number(incoming.auxUpdatedAt) || 0,
+        fromRelay: true,
+        persist: true,
+        broadcast: false
+      });
     }
 
     if (marketChanged) {
@@ -815,13 +879,36 @@
     h.querySelector("#sbfb-pickaway").addEventListener("click", pickToggle("away"));
     h.querySelector("#sbfb-pickaux").addEventListener("click", pickToggle("aux"));
     h.querySelector("#sbfb-clearaux").addEventListener("click", () => {
-      S.auxPick = null;
-      S.auxReady = true;
-      try { chrome.storage.local.set({ sbfbAuxPick: null }); } catch (_) {}
-      SB.renderAuxInfo();
+      applyAuxPick(null, { updatedAt: Date.now(), persist: true, broadcast: true });
       log("Aux market cleared");
       if (typeof SB.toast === "function") SB.toast("Aux market cleared", "info");
     });
+    const openBetanoBtn = h.querySelector("#sbfb-open-betano");
+    if (openBetanoBtn) {
+      openBetanoBtn.addEventListener("click", () => {
+        const match = (typeof auxFixtureName === "function" ? auxFixtureName() : "") || "";
+        const parts = match ? match.split(/\s+(?:vs?\.?|–|—)\s+/i) : [];
+        const home = parts.length >= 2 ? parts[0].trim() : "";
+        const away = parts.length >= 2 ? parts.slice(1).join(" ").trim() : "";
+        if (!home || !away) {
+          log("Open a live match page first so the team names can be detected.", "warn");
+          if (typeof SB.toast === "function") SB.toast("Open a live match page first", "warn");
+          return;
+        }
+        const fixture = { home, away, match: `${home} vs ${away}` };
+        const relay = window.SportlyNativeRelay;
+        if (relay && typeof relay.openBetano === "function") {
+          relay.openBetano(fixture, (res) => {
+            if (res && res.ok === false) log("Could not open Betano: " + (res.error || "unknown error"), "error");
+          });
+        } else {
+          try {
+            chrome.runtime.sendMessage({ type: "OPEN_BETANO_MATCH", ...fixture }, () => void chrome.runtime.lastError);
+          } catch (_) {}
+        }
+        log(`Opening Betano for ${fixture.match}...`, "ok");
+      });
+    }
     const auxFallbackCb = h.querySelector("#sbfb-auxfallback");
     if (auxFallbackCb) {
       auxFallbackCb.checked = !!S.cfg.auxFallbackSingle;
@@ -832,20 +919,30 @@
       });
     }
     try {
-      chrome.storage.local.get({ sbfbAuxPick: null }, r => {
+      chrome.storage.local.get({ sbfbAuxPick: null, sbfbAuxUpdatedAt: 0 }, r => {
         if (chrome.runtime && chrome.runtime.lastError) return;
-        S.auxPick = r && r.sbfbAuxPick || null;
+        const storedTs = Number(r && r.sbfbAuxUpdatedAt) || 0;
+        if (!S._auxSyncedFromRelay || storedTs > (S._auxUpdatedAt || 0)) {
+          S.auxPick = r && r.sbfbAuxPick || null;
+          S._auxUpdatedAt = storedTs;
+        }
         S.auxReady = true;
         SB.renderAuxInfo();
       });
       if (!SB._auxStorageListener) {
         SB._auxStorageListener = true;
         chrome.storage.onChanged.addListener((changes, area) => {
-          if (area !== "local" || !changes.sbfbAuxPick) return;
-          S.auxPick = changes.sbfbAuxPick.newValue || null;
-          S.auxReady = true;
-          SB.renderAuxInfo();
+          if (area !== "local" || (!changes.sbfbAuxPick && !changes.sbfbAuxUpdatedAt)) return;
+          if (changes.sbfbAuxUpdatedAt) S._auxUpdatedAt = Number(changes.sbfbAuxUpdatedAt.newValue) || 0;
+          if (changes.sbfbAuxPick) {
+            S.auxPick = changes.sbfbAuxPick.newValue || null;
+            S.auxReady = true;
+            SB.renderAuxInfo();
+          }
         });
+      }
+      if (window.SportlyNativeRelay && typeof window.SportlyNativeRelay.onReady === "function") {
+        window.SportlyNativeRelay.onReady(() => requestAuxSync());
       }
     } catch (_) {}
     const pickSingleCb = h.querySelector("#sbfb-picksingle");
@@ -1964,11 +2061,9 @@
         const resolved = typeof SB.apiAuxSelection === "function" ? await SB.apiAuxSelection(desc) : null;
         if (picking !== "aux") return;
         const fixture = auxFixtureName();
-        S.auxPick = { ...desc, ...(resolved ? { marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier } : {}),
+        const nextAux = { ...desc, ...(resolved ? { marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier } : {}),
           fixture, option: resolved?.outcome || "", odds: resolved?.odds || desc.odds };
-        S.auxReady = true;
-        try { chrome.storage.local.set({ sbfbAuxPick: S.auxPick }); } catch (_) {}
-        SB.renderAuxInfo();
+        applyAuxPick(nextAux, { updatedAt: Date.now(), persist: true, broadcast: true });
         flashAlert(`AUX PICKED: ${title} · ${label}`, "green");
         if (typeof SB.toast === "function") SB.toast(resolved ? `Aux saved: ${title} · ${label}` : `Aux saved: ${title} · ${label} (checked when sent)`, "success");
       } else if (picking === "both") {

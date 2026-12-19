@@ -64,6 +64,10 @@ const expectedPairs = [
   ['profitCap', 'profit_cap'],
   ['rebetEnabled', 'rebet'],
   ['resetIntervalMs', 'reset_ms'],
+  ['autoZoomOnExpand', 'auto_zoom_expand'],
+  ['gridCols', 'grid_cols'],
+  ['defaultZoom', 'default_zoom'],
+  ['loadEngineExtension', 'engine_ext'],
 ];
 for (const [camel, snake] of expectedPairs) {
   assert.match(workspaceSrc, new RegExp(`if \\(k == "${camel}"\\)[\\s\\S]*?storeKey = "${snake}"`), `set_setting missing ${camel} -> ${snake}`);
@@ -84,6 +88,24 @@ assert.ok(uiSrc.includes('football: "https://www.football.com/ng/m"'), 'UI footb
 assert.ok(!uiSrc.includes('football.com/m/ng'), 'UI still has reversed football.com/m/ng URL');
 assert.ok(!uiSrc.includes('betano.co.uk'), 'UI datalist must not offer unsupported betano.co.uk');
 assert.ok(uiSrc.includes('account_saved'), 'UI should clear account form only after confirmed save');
+assert.ok(!/\bprompt\s*\(/.test(uiSrc), 'UI must not use blocked native prompt()');
+assert.ok(uiSrc.includes('closeAllArmed'), 'UI Close all must require two-step confirmation');
+assert.ok(uiSrc.includes('openExtras'), 'UI must preserve open More drawers across re-renders');
+assert.ok(uiSrc.includes('id="zoomAll"'), 'UI top toolbar must include Zoom All toggle');
+assert.ok(!uiSrc.includes('id="fillAll"') && !uiSrc.includes('id="placeAll"') && !uiSrc.includes('id="cashoutAll"'), 'UI top toolbar must not include removed Fill/Place/Cash out all buttons');
+assert.ok(workspaceSrc.includes('m_expandedPanelId = 0;') && workspaceSrc.includes('add_AcceleratorKeyPressed'), 'SportlyWorkspace must manage m_expandedPanelId and accelerators');
+for (const m of uiSrc.matchAll(/kSportlyUiPart\d+\s*=\s*R"HTML\(([\s\S]*?)\)HTML"/g)) {
+  const bytes = Buffer.byteLength(m[1], 'utf8');
+  assert.ok(bytes < 16000, `SportlyUi literal chunk is ${bytes} bytes (must be < 16000 for MSVC C2026)`);
+}
+for (const m of bridgeSrc.matchAll(/kSportlyBridgePart\d+\[\]\s*=\s*LR"JS\(([\s\S]*?)\)JS"/g)) {
+  const bytes = Buffer.byteLength(m[1], 'utf8');
+  assert.ok(bytes < 16000, `SportlyBridge literal chunk is ${bytes} bytes (must be < 16000 for MSVC C2026)`);
+}
+assert.ok(bridgeSrc.includes('feather-grid-dock') && workspaceSrc.includes('PushPanelModeToPanel'), 'grid bottom-dock mode must be wired');
+const topBlockMatch = uiSrc.match(/<div id="top"[\s\S]*?<aside id="side"/);
+assert.ok(topBlockMatch, 'top toolbar block missing');
+assert.ok(!/openAll|addAccount|expand/i.test(topBlockMatch[0]), 'top toolbar must not include Open all, + Account, or Expand');
 
 // 6) Football.com sync-client persists fpc_* keys, not sbfb_* keys, and both
 //    sync-client implementations respect manual role override over URL params.
@@ -162,5 +184,47 @@ assert.deepEqual(Array.from(bgCtx._urlTeams('https://www.football.com/ng/m/sport
 assert.deepEqual(Array.from(bgCtx._urlTeams('https://www.football.com/ng/m/sport/football/al_hilal_vs_al_nassr/')), ['al hilal', 'al nassr']);
 assert.ok(bgCtx._editSim('Manchster', 'Manchester') > 0.85);
 assert.equal(vm.runInContext('NAME_STOP.has("al")', bgCtx), true);
+
+// 9) Clear slip is one-shot (no auto-clear timer) and never clears Aux/HUD.
+assert.ok(uiSrc.includes('id="clearSlipAll"'), 'UI must expose one-shot Clear slip button');
+assert.ok(!uiSrc.includes('id="autoClear"'), 'UI must not expose repeating Auto clear checkbox');
+assert.ok(uiSrc.includes('cmd:"reset_slip_all"'), 'Clear slip button must send reset_slip_all');
+assert.ok(workspaceSrc.includes('cmd == "reset_slip_all"'), 'host must handle reset_slip_all');
+assert.ok(workspaceSrc.includes('\\"autoReset\\":false'), 'host must keep repeating autoReset disabled');
+assert.ok(workspaceSrc.includes('action == "AUX_SYNC_REQ"') && workspaceSrc.includes('action == "AUX_PICK"'), 'host must handle AUX_PICK and AUX_SYNC_REQ');
+assert.ok(!/setInterval\(function \(\) \{ resetSlip\(\); \}/.test(bridgeSrc), 'bridge must not start repeating resetSlip interval');
+
+const resetStart = bridgeSrc.indexOf('  function inExtHud(el)');
+const resetEnd = bridgeSrc.indexOf('  var rules = {};', resetStart);
+assert.ok(resetStart >= 0 && resetEnd > resetStart, 'resetSlip snippet bounds missing');
+const resetCode = bridgeSrc.slice(resetStart, resetEnd);
+function runResetSlipTest(directEls, nodeEls) {
+  const clicked = [];
+  const mk = (spec) => ({
+    id: spec.id || '', className: spec.className || '', textContent: spec.text || '',
+    closest: (sel) => (spec.inHud ? {} : null),
+    getAttribute: (a) => (a === 'data-op' ? spec.dataOp || '' : a === 'class' ? (typeof spec.className === 'string' ? spec.className : '') : ''),
+    click: () => clicked.push(spec.id || spec.text || spec.dataOp),
+  });
+  const d = directEls.map(mk), n = nodeEls.map(mk);
+  const ctx = {
+    visible: () => true,
+    txt: (el) => el.textContent || '',
+    document: { querySelectorAll: (sel) => sel.includes('betslip-clear-all') ? d : n },
+  };
+  vm.runInNewContext(`${resetCode}\nvar __res = resetSlip();`, ctx);
+  return { res: ctx.__res, clicked };
+}
+const auxOnly = runResetSlipTest([], [
+  { id: 'fpc-clearaux', text: 'Clear Aux', inHud: true },
+  { id: 'sbfb-clearaux', text: 'Clear Aux', inHud: true },
+  { id: 'page-aux-btn', text: 'Clear Aux', inHud: false },
+  { id: 'other-reset', text: 'Reset filters', inHud: false },
+]);
+assert.equal(auxOnly.res.ok, false, 'resetSlip must not click Clear Aux or unrelated Reset controls');
+assert.deepEqual(auxOnly.clicked, []);
+const withSlip = runResetSlipTest([{ id: 'slip-clear', dataOp: 'betslip-clear-all', text: 'Clear All' }], []);
+assert.equal(withSlip.res.ok, true, 'resetSlip clicks real betslip clear button');
+assert.deepEqual(withSlip.clicked, ['slip-clear']);
 
 console.log('PASS: host, UI, bridge, persistence, security, and cross-extension invariants');

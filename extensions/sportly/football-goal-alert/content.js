@@ -63,7 +63,8 @@
     cfg: { ...DEFAULTS },
     auxPick: null,
     auxReady: false,
-    _auxSyncedFromMaster: false,
+    _auxUpdatedAt: 0,
+    _auxSyncedFromRelay: false,
     bound: null,          // { marketEl, homeBtn, awayBtn, homeOdds, awayOdds }
     team: null,           // "home" | "away" currently in flow
     stage: "idle",        // idle | attack | dangerous | goal
@@ -1571,20 +1572,21 @@
   // from the (post-deduction) balance above the floor. 0 = stop.
   function rebetStake(odds, balance) {
     if (!odds || odds <= 1) return 0;
+    const min = S.cfg.minStake || 1;
     const cap = calcStake(odds) || 0;
     const prev = S.prevStake || S.stake || 0;
-    const step = prev > 0 ? prev - 1 : cap;
+    const step = prev > 0 ? Math.max(min, prev - 1) : cap;
     const affordable = Math.floor(balance - (S.cfg.floorBalance || 0));
     const max = S.cfg.maxStake > 0 ? S.cfg.maxStake : Infinity;
     let stake = Math.min(cap, step, affordable, max);
-    if (!stake || stake < (S.cfg.minStake || 1)) return 0;
+    if (!stake || stake < min) return 0;
     return Math.floor(stake);
   }
 
   function maybeStartRebet() {
     if (!S.cfg.rebetEnabled || S._rebetRunning || S._rebetQueued) return;
     S._rebetQueued = true;   // single-flight: only one scheduled start at a time
-    setTimeout(() => { S._rebetQueued = false; rebetCycle(); }, 600);
+    setTimeout(() => { S._rebetQueued = false; rebetCycle(); }, 0);
   }
 
   // ---------- Page keep-alive activity ----------
@@ -2588,7 +2590,7 @@
           <button id="fpc-pickaway">Pick Away</button>
         </div>
         <div class="fpc-row fpc-aux-row"><label>Aux market</label><span id="fpc-auxshow">Loading…</span></div>
-        <div class="fpc-foot"><button id="fpc-pickaux" title="On the other game's football.com tab, click this and then its outcome">Pick Aux</button><button id="fpc-clearaux">Clear Aux</button></div>
+        <div class="fpc-foot"><button id="fpc-pickaux" title="On the other game's football.com tab, click this and then its outcome">Pick Aux</button><button id="fpc-clearaux">Clear Aux</button><button id="fpc-open-betano" title="Open this same live game on Betano">Betano ↗</button></div>
         <div class="fpc-foot">
           <label><input type="checkbox" id="fpc-autoconfirm"> One-shot auto-confirm (1-2-3 / 4-5-6)</label>
         </div>
@@ -2992,11 +2994,35 @@
     h.querySelector("#fpc-pickaway").addEventListener("click", () => { if (picking === "away") cancelPickMode(); else enterPickMode("away"); });
     h.querySelector("#fpc-pickaux").addEventListener("click", () => { if (picking === "aux") cancelPickMode(); else enterPickMode("aux"); });
     h.querySelector("#fpc-clearaux").addEventListener("click", () => {
-      S.auxPick = null; S.auxReady = true;
-      try { chrome.storage.local.set({ fpcAuxPick: null }); } catch (_) {}
-      renderAuxInfo(); queueConfigBroadcast(true);
+      applyAuxPick(null, { updatedAt: Date.now(), persist: true, broadcast: true });
       toast("Aux market cleared", "info");
     });
+    const openBetanoBtn = h.querySelector("#fpc-open-betano");
+    if (openBetanoBtn) {
+      openBetanoBtn.addEventListener("click", () => {
+        const match = (typeof auxFixtureName === "function" ? auxFixtureName() : "") || "";
+        const parts = match ? match.split(/\s+(?:vs?\.?|–|—)\s+/i) : [];
+        const home = parts.length >= 2 ? parts[0].trim() : "";
+        const away = parts.length >= 2 ? parts.slice(1).join(" ").trim() : "";
+        if (!home || !away) {
+          log("Open a live match page first so the team names can be detected.", "warn");
+          toast("Open a live match page first", "warn");
+          return;
+        }
+        const fixture = { home, away, match: `${home} vs ${away}` };
+        const relay = window.SportlyNativeRelay;
+        if (relay && typeof relay.openBetano === "function") {
+          relay.openBetano(fixture, (res) => {
+            if (res && res.ok === false) log("Could not open Betano: " + (res.error || "unknown error"), "error");
+          });
+        } else {
+          try {
+            chrome.runtime.sendMessage({ type: "OPEN_BETANO_MATCH", ...fixture }, () => void chrome.runtime.lastError);
+          } catch (_) {}
+        }
+        log(`Opening Betano for ${fixture.match}...`, "ok");
+      });
+    }
     applyPickMode();
     renderPickInfo();
     const minBtn = h.querySelector("#fpc-min");
@@ -3500,11 +3526,9 @@
           const resolved = await apiAuxSelection(candidate).catch(() => null);
           if (picking !== "aux") return;
           const fixture = auxFixtureName();
-          S.auxPick = { ...candidate, ...(resolved ? { marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier } : {}),
+          const nextAux = { ...candidate, ...(resolved ? { marketId: resolved.marketId, outcomeId: resolved.outcomeId, specifier: resolved.specifier } : {}),
             fixture, option: resolved?.outcome || "", odds: resolved?.odds || candidate.odds };
-          S.auxReady = true;
-          try { chrome.storage.local.set({ fpcAuxPick: S.auxPick }); } catch (_) {}
-          renderAuxInfo(); queueConfigBroadcast(true);
+          applyAuxPick(nextAux, { updatedAt: Date.now(), persist: true, broadcast: true });
           toast(resolved ? `Aux saved: ${desc.marketTitle} · ${desc.label}` : `Aux saved: ${desc.marketTitle} · ${desc.label} (checked when sent)`, "success");
         } else if (picking === "single") {
           S.cfg.homePick = desc;
@@ -3603,6 +3627,52 @@
     updateSyncHud();
   }
 
+  function broadcastAuxPick() {
+    const payload = {
+      auxPick: S.auxPick || null,
+      updatedAt: Number(S._auxUpdatedAt) || Date.now(),
+      _syncNonce: makeSyncNonce()
+    };
+    sendNativeSync("AUX_PICK", payload, S.syncRole || "independent");
+  }
+
+  function requestAuxSync() {
+    sendNativeSync("AUX_SYNC_REQ", { _syncNonce: makeSyncNonce() }, S.syncRole || "independent");
+  }
+
+  function applyAuxPick(auxPick, opts) {
+    const o = opts || {};
+    const incomingTs = Number(o.updatedAt) || 0;
+    const currentTs = Number(S._auxUpdatedAt) || 0;
+    if (currentTs > 0 && (incomingTs === 0 || incomingTs < currentTs)) return false;
+    S.auxPick = auxPick || null;
+    S.auxReady = true;
+    S._auxUpdatedAt = incomingTs > 0 ? incomingTs : Date.now();
+    if (o.fromRelay) S._auxSyncedFromRelay = true;
+    if (o.persist !== false) {
+      try { chrome.storage.local.set({ fpcAuxPick: S.auxPick, fpcAuxUpdatedAt: S._auxUpdatedAt }); } catch (_) {}
+    }
+    renderAuxInfo();
+    if (o.broadcast) {
+      broadcastAuxPick();
+      if (S.syncRole === "master") queueConfigBroadcast(true);
+    }
+    return true;
+  }
+
+  function handleAuxSync(payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (syncNonceSeen("_auxSeenNonces", payload._syncNonce)) return;
+    if (!Object.prototype.hasOwnProperty.call(payload, "auxPick")) return;
+    const applied = applyAuxPick(payload.auxPick || null, {
+      updatedAt: Number(payload.updatedAt) || 0,
+      fromRelay: true,
+      persist: true,
+      broadcast: false
+    });
+    if (applied) log(S.auxPick ? `[Aux Sync] Received: ${S.auxPick.marketTitle || ""} · ${S.auxPick.label || ""}` : "[Aux Sync] Cleared from another football.com panel");
+  }
+
   function handleSyncConfig(input) {
     const cfg = input && typeof input === "object" && input.config && typeof input.config === "object"
       ? input.config : input;
@@ -3622,11 +3692,12 @@
     if (Object.prototype.hasOwnProperty.call(cfg, "awayPick") && JSON.stringify(cfg.awayPick || null) !== JSON.stringify(S.cfg.awayPick || null)) { S.cfg.awayPick = cfg.awayPick || null; changed = true; }
     if (cfg.apiDirect !== undefined && cfg.apiDirect !== S.cfg.apiDirect) { S.cfg.apiDirect = !!cfg.apiDirect; changed = true; }
     if (Object.prototype.hasOwnProperty.call(cfg, "auxPick")) {
-      S.auxPick = cfg.auxPick || null;
-      S.auxReady = true;
-      S._auxSyncedFromMaster = true;
-      try { chrome.storage.local.set({ fpcAuxPick: S.auxPick }); } catch (_) {}
-      renderAuxInfo();
+      applyAuxPick(cfg.auxPick || null, {
+        updatedAt: Number(cfg.auxUpdatedAt) || 0,
+        fromRelay: true,
+        persist: true,
+        broadcast: false
+      });
     }
     if (changed) {
       saveCfgHud();
@@ -3658,6 +3729,7 @@
         awayPick: S.cfg.awayPick,
         apiDirect: S.cfg.apiDirect,
         auxPick: S.auxPick,
+        auxUpdatedAt: Number(S._auxUpdatedAt) || 0,
         _syncNonce: makeSyncNonce()
       };
       const sentNative = sendNativeSync("CONFIG", config, "master");
@@ -4643,9 +4715,13 @@
     if (S.auxReady) return Promise.resolve(S.auxPick || null);
     return new Promise((resolve, reject) => {
       try {
-        chrome.storage.local.get({ fpcAuxPick: null }, r => {
+        chrome.storage.local.get({ fpcAuxPick: null, fpcAuxUpdatedAt: 0 }, r => {
           if (chrome.runtime && chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-          S.auxPick = r && r.fpcAuxPick || null;
+          const storedTs = Number(r && r.fpcAuxUpdatedAt) || 0;
+          if (!S._auxSyncedFromRelay || storedTs > (S._auxUpdatedAt || 0)) {
+            S.auxPick = r && r.fpcAuxPick || null;
+            S._auxUpdatedAt = storedTs;
+          }
           S.auxReady = true;
           resolve(S.auxPick);
         });
@@ -4773,13 +4849,18 @@
     toast(`${picks.length}-game order placed · NGN${amount}`, "success");
   }
 
-  async function apiOrder(team) {
+  async function apiOrder(team, options) {
+    const rebet = !!(options && options.rebet);
+    if (S._rebetRunning && !rebet) { log("API: rebet in progress — signal ignored"); return false; }
     if (!S.cfg.apiDirect) return false;
     if (S._apiBusy) { log("API: order already in flight — ignored"); return false; }
     const now = Date.now();
-    if (now - (S._apiLastAt || 0) < 600) { log("API: strike debounced (<600ms)"); return false; }
+    // A rebet launches as soon as the accepted order returns; never block it
+    // behind the user-strike debounce.
+    if (!rebet && now - (S._apiLastAt || 0) < 600) { log("API: strike debounced (<600ms)"); return false; }
     S._apiBusy = true; S._apiLastAt = now;
     const started = orderNow();
+    let placedForRebet = false;
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         const [pick, auxResult, sessRes] = await Promise.all([
@@ -4805,7 +4886,11 @@
         const combinedOdds = Array.isArray(picks)
           ? picks.reduce((product, leg) => product * Number(leg.odds), 1)
           : Number(pick.odds);
-        let stake = calcStake(combinedOdds);
+        if (!S.balanceKnown && typeof readBalance === "function") {
+          const domBal = readBalance();
+          if (domBal > 0) { S.balance = domBal; S.balanceKnown = true; }
+        }
+        let stake = rebet ? rebetStake(combinedOdds, S.balanceKnown ? S.balance : Infinity) : calcStake(combinedOdds);
         if (Array.isArray(picks)) {
           const cap = Number(S.cfg.targetProfit);
           stake = Number.isFinite(cap) && cap > 0 && Number.isFinite(combinedOdds) && combinedOdds > 1
@@ -4840,6 +4925,8 @@
           S.stage = "idle"; S.team = null; S._placed = true;
           if (S.balanceKnown) S.balance = Math.max(0, S.balance - stake);
           reportOrderPlaced(team, picks, stake, d, orderNow() - started);
+          S.prevStake = stake;
+          placedForRebet = true;
           return true;
         }
         const msg = String(r.reason || "");
@@ -4879,6 +4966,41 @@
       S._apiBusy = false;
       renderHud();
       setTimeout(() => warmApiSession(), 100);
+      if (placedForRebet && !rebet && S.cfg.rebetEnabled) {
+        const eventId = pageEventId();
+        queueMicrotask(() => apiRebetCycle(team, eventId));
+      }
+    }
+  }
+
+  async function apiRebetCycle(team, eventId) {
+    if (S._rebetRunning || !S.cfg.rebetEnabled || !S.cfg.apiDirect) return;
+    S._rebetRunning = true;
+    S.rebetCount = 0;
+    const max = Math.max(0, Math.floor(Number(S.cfg.maxRebets ?? 10)));
+    try {
+      while (S.rebetCount < max && S.cfg.rebetEnabled && S.cfg.apiDirect) {
+        if (pageEventId() !== eventId) { log("rebet: match changed — stopped"); break; }
+        if (!S.balanceKnown && typeof readBalance === "function") {
+          const domBal = readBalance();
+          if (domBal > 0) { S.balance = domBal; S.balanceKnown = true; }
+        }
+        const floor = Number(S.cfg.floorBalance) || 0;
+        if (floor > 0 && !S.balanceKnown) {
+          log("rebet: balance unreadable for floor check — stopped"); break;
+        }
+        if (S.balanceKnown && !(S.balance > floor)) {
+          log("rebet: balance below floor — stopped"); break;
+        }
+        // apiOrder awaits the accepted/rejected response before sending the next rebet.
+        const ok = await apiOrder(team, { rebet: true });
+        if (!ok) { log("rebet: order unavailable or rejected — stopped"); break; }
+        S.rebetCount++;
+      }
+      if (S.rebetCount) log("Rebet complete: " + S.rebetCount + " API order(s)");
+    } finally {
+      S._rebetRunning = false;
+      renderHud();
     }
   }
 
@@ -5118,18 +5240,28 @@
       ensureAuthModal();
       S.armedHome = true;
       try {
-        chrome.storage.local.get({ fpcAuxPick: null }, r => {
+        chrome.storage.local.get({ fpcAuxPick: null, fpcAuxUpdatedAt: 0 }, r => {
           if (chrome.runtime && chrome.runtime.lastError) return;
-          if (!S._auxSyncedFromMaster) S.auxPick = r && r.fpcAuxPick || null;
+          const storedTs = Number(r && r.fpcAuxUpdatedAt) || 0;
+          if (!S._auxSyncedFromRelay || storedTs > (S._auxUpdatedAt || 0)) {
+            S.auxPick = r && r.fpcAuxPick || null;
+            S._auxUpdatedAt = storedTs;
+          }
           S.auxReady = true;
           renderAuxInfo();
         });
         chrome.storage.onChanged.addListener((changes, area) => {
-          if (area !== "local" || !changes.fpcAuxPick) return;
-          S.auxPick = changes.fpcAuxPick.newValue || null;
-          S.auxReady = true;
-          renderAuxInfo();
+          if (area !== "local" || (!changes.fpcAuxPick && !changes.fpcAuxUpdatedAt)) return;
+          if (changes.fpcAuxUpdatedAt) S._auxUpdatedAt = Number(changes.fpcAuxUpdatedAt.newValue) || 0;
+          if (changes.fpcAuxPick) {
+            S.auxPick = changes.fpcAuxPick.newValue || null;
+            S.auxReady = true;
+            renderAuxInfo();
+          }
         });
+        if (window.SportlyNativeRelay && typeof window.SportlyNativeRelay.onReady === "function") {
+          window.SportlyNativeRelay.onReady(() => requestAuxSync());
+        }
       } catch (_) {}
       try {
         chrome.storage.local.get({ fpcCfg: null, fpcPos: null, fpcSize: null, fpcMin: false, fpcMirrorAll: false }, (r) => {
@@ -5248,7 +5380,8 @@
           // and no game page required: an API_ORDER payload carries the
           // full selection. Each handler enforces its own role (CONFIG ->
           // follower, TELEMETRY -> master, actions -> follower).
-          if (msg.action === "CONFIG") handleSyncConfig(msg.payload);
+          if (msg.action === "AUX_PICK") handleAuxSync(msg.payload);
+          else if (msg.action === "CONFIG") handleSyncConfig(msg.payload);
           else if (msg.action === "TELEMETRY") handleSyncTelemetry(msg.payload);
           else handleFollowerSyncAction({ action: msg.action, payload: msg.payload, origin: msg.origin || "master panel" });
           return;
@@ -5333,6 +5466,12 @@
       if (!touched) return;
       if (S.cfg.minStake > S.cfg.maxStake) S.cfg.minStake = S.cfg.maxStake;
       try { chrome.storage.local.set({ fpcCfg: S.cfg }); } catch (e) {}
+      try {
+        const rebetCb = S.hudEl && S.hudEl.querySelector("#fpc-rebet");
+        if (rebetCb && typeof d.rebetEnabled === "boolean") rebetCb.checked = S.cfg.rebetEnabled;
+        const maxRebetIn = S.hudEl && S.hudEl.querySelector("#fpc-maxrebet");
+        if (maxRebetIn && document.activeElement !== maxRebetIn && Number.isFinite(rebets) && rebets > 0) maxRebetIn.value = S.cfg.maxRebets;
+      } catch (e) {}
       try { if (typeof renderHud === "function") renderHud(); } catch (e) {}
     };
     try {

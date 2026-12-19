@@ -14,7 +14,7 @@ const read = (dir, f) => fs.readFileSync(path.join(dir, f), "utf8");
 
 const ACTIONS = ["API_ORDER", "STRIKE", "ATTACK", "DANGEROUS", "CONFIRM", "RESET",
   "SELECT_OUTCOME", "DESELECT_OUTCOME", "STAKE", "PLACE", "MIRROR_CONFIRM",
-  "CONFIRM_CANCEL", "BIND_MARKET", "CONFIG", "TELEMETRY"];
+  "CONFIRM_CANCEL", "BIND_MARKET", "CONFIG", "TELEMETRY", "AUX_PICK", "AUX_SYNC_REQ"];
 
 // 1) native-relay.js is byte-identical in both extensions and whitelists
 //    exactly the sync actions, sending and receiving.
@@ -138,7 +138,7 @@ for (const [needle, label] of mustHave) {
   assert(fc.includes(needle), `FC content.js: ${label} (${needle})`);
 }
 // Broadcast happens before the master's balance gate in apiOrder.
-const apiOrderBody = fc.slice(fc.indexOf("async function apiOrder(team)"));
+const apiOrderBody = fc.slice(fc.indexOf("async function apiOrder(team, options)"));
 assert(apiOrderBody.indexOf("broadcastApiOrder(team, picks, stake)") <
        apiOrderBody.indexOf("S.balance < stake"),
   "FC broadcast precedes master balance gate");
@@ -166,8 +166,53 @@ assert.equal((read(SB, "sb-betslip.js").match(/S\.syncClient\.sendTelemetry/g) |
   "SB betslip telemetry through helper");
 assert(read(SB, "sb-api.js").includes("_syncNonce: orderNonce"), "SB API_ORDER carries sync nonce");
 
-// 5) Manifest versions bumped.
+// 5) Role-agnostic Aux sync (AUX_PICK / AUX_SYNC_REQ) works for independent,
+//    master, and follower panels on both SportyBet and Football.com.
+for (const [label, dir, file, host] of [
+  ["FC", FC, "content.js", "www.football.com"],
+  ["SB", SB, "sb-hud.js", "www.sportybet.com"]
+]) {
+  const src = read(dir, file);
+  const start = src.indexOf("  function broadcastAuxPick()");
+  const end = label === "FC" ? src.indexOf("  function handleSyncConfig(input)", start) : src.indexOf("  function mirrorSnapshot()", start);
+  assert(start >= 0 && end > start, `${label} aux sync helpers missing`);
+  const sent = [], stored = [];
+  const S = { auxPick: null, auxReady: false, _auxUpdatedAt: 0, _auxSyncedFromRelay: false, syncRole: "independent" };
+  const ctx = {
+    S, SB: { S, renderAuxInfo() {} }, Date, Number, Object,
+    chrome: { storage: { local: { set: (o) => stored.push(o) } } },
+    makeSyncNonce: () => "n-" + sent.length,
+    sendNativeSync: (action, payload, origin) => { sent.push({ action, payload, origin }); return true; },
+    syncNonceSeen: (k, n) => { S[k] = S[k] || []; if (S[k].includes(n)) return true; S[k].push(n); return false; },
+    renderAuxInfo() {}, queueConfigBroadcast() {}, log() {}
+  };
+  vm.createContext(ctx);
+  vm.runInContext(src.slice(start, end), ctx);
+  // Independent panel picks Aux -> broadcasts AUX_PICK regardless of role.
+  const pick = { eventId: "sr:match:99", marketTitle: "Match Result", label: "Home" };
+  assert.equal(ctx.applyAuxPick(pick, { updatedAt: 200, persist: true, broadcast: true }), true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].action, "AUX_PICK");
+  assert.equal(sent[0].payload.auxPick.eventId, "sr:match:99");
+  // Stale timestamp and untimestamped legacy CONFIG must not clobber newer Aux.
+  assert.equal(ctx.applyAuxPick(null, { updatedAt: 100, persist: true, broadcast: false }), false);
+  assert.equal(ctx.applyAuxPick(null, { updatedAt: 0, persist: true, broadcast: false }), false);
+  assert.equal(S.auxPick.eventId, "sr:match:99");
+  // Newer clear from another panel applies even on an independent panel.
+  ctx.handleAuxSync({ auxPick: null, updatedAt: 300, _syncNonce: "clear-300" });
+  assert.equal(S.auxPick, null);
+  assert.equal(S._auxUpdatedAt, 300);
+  // onReady triggers AUX_SYNC_REQ on newly opened panel.
+  ctx.requestAuxSync();
+  assert.equal(sent[1].action, "AUX_SYNC_REQ");
+  // Same-platform relay delivers AUX_PICK across panels in native-relay.js.
+  const p = panel(dir, host);
+  p.deliverFromHost({ type: "sync_signal", payload: { action: "AUX_PICK", payload: { auxPick: pick, updatedAt: 400, _syncNonce: "x1" }, origin: "independent" } });
+  assert.equal(p.received.some(m => m.type === "SYNC_ACTION" && m.action === "AUX_PICK"), true);
+}
+
+// 6) Manifest versions kept stable.
 assert.equal(JSON.parse(read(FC, "manifest.json")).version, "1.0.8");
 assert.equal(JSON.parse(read(SB, "manifest.json")).version, "1.0.12");
 
-console.log("PASS: football.com sync parity (host relay, CONFIG/TELEMETRY, API_ORDER follower, dedupe, guards)");
+console.log("PASS: football.com sync parity (host relay, CONFIG/TELEMETRY, API_ORDER follower, dedupe, guards, role-agnostic AUX_PICK)");

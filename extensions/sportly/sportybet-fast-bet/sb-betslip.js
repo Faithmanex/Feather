@@ -1237,7 +1237,7 @@
       S._rebetQueued = false;
       SB.rebetCycle();
     };
-    setTimeout(kick, 350);
+    setTimeout(kick, 0);
   };
 
   SB.rebetCycle = async function rebetCycle() {

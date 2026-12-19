@@ -2,19 +2,30 @@
   "use strict";
   let native = false;
   const listeners = new Set();
+  const readyListeners = new Set();
   const types = { BETANO_GOAL: "GOAL_ALERT", BETANO_CLOCK: "CLOCK_ALERT", BETANO_ODDS_LOCK: "ODDS_LOCK_ALERT" };
-  // Master/follower sync actions relayed panel-to-panel by the Feather host.
-  // Identical in the SportyBet and football.com extensions; the host relays
-  // only to other panels on the SAME platform domain and re-checks this
-  // whitelist against the sender panel's actual WebView URL.
+  // Master/follower sync actions (and role-agnostic AUX_PICK / AUX_SYNC_REQ)
+  // relayed panel-to-panel by the Feather host. Identical in the SportyBet and
+  // football.com extensions; the host relays only to other panels on the SAME
+  // platform domain and re-checks this whitelist against the sender panel's
+  // actual WebView URL.
   const SYNC_ACTIONS = new Set([
     "API_ORDER", "STRIKE", "ATTACK", "DANGEROUS", "CONFIRM", "RESET",
     "SELECT_OUTCOME", "DESELECT_OUTCOME", "STAKE", "PLACE", "MIRROR_CONFIRM",
-    "CONFIRM_CANCEL", "BIND_MARKET", "CONFIG", "TELEMETRY"
+    "CONFIRM_CANCEL", "BIND_MARKET", "CONFIG", "TELEMETRY",
+    "AUX_PICK", "AUX_SYNC_REQ"
   ]);
   window.addEventListener("message", event => {
     if (event.source !== window || !event.data) return;
-    if (event.data.source === "sportly-native-ready") native = true;
+    if (event.data.source === "sportly-native-ready") {
+      if (!native) {
+        native = true;
+        for (const cb of readyListeners) {
+          try { cb(); } catch (_) {}
+        }
+        readyListeners.clear();
+      }
+    }
     if (event.data.source === "sportly-native-sync-receive") {
       // Master -> follower sync action relayed panel-to-panel by the Feather
       // host. This deliberately bypasses the fixture-name filter applied to
@@ -31,6 +42,14 @@
           origin: packet.origin || "master panel",
           nativeSync: true
         });
+      }
+      return;
+    }
+    if (event.data.source === "sportly-native-find-match") {
+      const payload = event.data.payload;
+      if (!payload || typeof payload !== "object") return;
+      for (const listener of listeners) {
+        listener({ ...payload, type: "FIND_BETANO_MATCH", nativeRelay: true });
       }
       return;
     }
@@ -54,7 +73,22 @@
       window.postMessage({ source: "sportly-native-sync-send", payload: packet }, location.origin);
       return true;
     },
+    openBetano(fixture, callback) {
+      if (!fixture || typeof fixture !== "object") return false;
+      if (native) {
+        window.postMessage({ source: "sportly-native-open-betano", payload: fixture }, location.origin);
+        if (callback) callback({ ok: true, native: true });
+        return true;
+      }
+      chrome.runtime.sendMessage({ type: "OPEN_BETANO_MATCH", ...fixture }, callback);
+      return true;
+    },
     isNative() { return native; },
+    onReady(cb) {
+      if (typeof cb !== "function") return;
+      if (native) { try { cb(); } catch (_) {} }
+      else readyListeners.add(cb);
+    },
     addListener(listener) {
       listeners.add(listener);
       chrome.runtime.onMessage.addListener(listener);

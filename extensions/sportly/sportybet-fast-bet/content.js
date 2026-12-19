@@ -17,7 +17,7 @@
     ensureHud, ensureAuthModal, renderHud, clampHudToViewport,
     applyCfgToHud, updateSyncHud, broadcastSyncAction,
     handleFollowerSyncAction, handleSyncClientList, handleSyncTelemetry,
-    handleSyncConfig, handleSyncStatus, installPageActionMirror,
+    handleSyncConfig, handleAuxSync, handleSyncStatus, installPageActionMirror,
     cancelPickMode, queueConfigBroadcast, mirrorSnapshot, warmApiSession
   } = SB;
 
@@ -801,7 +801,8 @@
           // and no game page required: an API_ORDER payload carries the
           // full selection. Each handler enforces its own role (CONFIG ->
           // follower, TELEMETRY -> master, actions -> follower).
-          if (msg.action === "CONFIG") handleSyncConfig({ config: msg.payload, origin: msg.origin || "master panel" });
+          if (msg.action === "AUX_PICK") { if (typeof handleAuxSync === "function") handleAuxSync(msg.payload); }
+          else if (msg.action === "CONFIG") handleSyncConfig({ config: msg.payload, origin: msg.origin || "master panel" });
           else if (msg.action === "TELEMETRY") handleSyncTelemetry(msg.payload);
           else handleFollowerSyncAction({ action: msg.action, payload: msg.payload, origin: msg.origin || "master panel" });
           return;

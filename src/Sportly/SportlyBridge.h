@@ -28,6 +28,9 @@ constexpr wchar_t kSportlyBridgePart1[] = LR"JS((function () {
       // (API_ORDER and the other whitelisted sync actions). The host
       // re-checks the panel URL and action before relaying.
       post({ type: "sync_signal", payload: ev.data.payload });
+    } else if (ev.data.source === "sportly-native-open-betano" &&
+               /(^|\.)(sportybet|football)\.com$/i.test(location.hostname)) {
+      post({ type: "open_betano", payload: ev.data.payload });
     }
   });
   if (H) H.addEventListener("message", function (ev) {
@@ -35,6 +38,9 @@ constexpr wchar_t kSportlyBridgePart1[] = LR"JS((function () {
       window.postMessage({ source: "sportly-native-receive", payload: ev.data.payload }, location.origin);
     } else if (ev.data && ev.data.type === "sync_signal") {
       window.postMessage({ source: "sportly-native-sync-receive", payload: ev.data.payload }, location.origin);
+    } else if (ev.data && ev.data.type === "find_betano_match" &&
+               /(^|\.)(betano\.(ng|com|com\.gh|com\.mx|ca|pt|de|co|pe|cz|dk|bg|bet\.br|bet\.ar|bet|be|ro|gr|it|cl|ec)|betanosports\.(be|com))$/i.test(location.hostname)) {
+      window.postMessage({ source: "sportly-native-find-match", payload: ev.data.payload }, location.origin);
     }
   });
   var bigToastEl = null;
@@ -229,19 +235,72 @@ constexpr wchar_t kSportlyBridgePart2[] = LR"JS(
       return { ok: true, confirmed: c.ok };
     });
   }
-  function resetSlip() {
-    var r = clickMatch(/clear\s*(all|slip)?|remove\s*all|reset/i);
-    if (r.ok) return { ok: true };
-    var x = document.querySelectorAll("[data-op*='remove'], [data-op*='delete'], [class*='remove'], [class*='delete']");
-    for (var i = 0; i < x.length; i++) {
-      if (visible(x[i])) { try { x[i].click(); } catch (e) {} return { ok: true }; }
+  function inExtHud(el) {
+    return !!(el && el.closest && el.closest("#sbfb-hud,#sbfb-auth-modal,#sbfb-auth-pill,#fpc-hud,#fpc-auth-modal,#fpc-auth-pill"));
+  }
+  function isAuxControl(el) {
+    if (!el) return false;
+    var cls = typeof el.className === "string" ? el.className : ((el.getAttribute && el.getAttribute("class")) || "");
+    var sig = ((el.id || "") + " " + cls + " " +
+               ((el.getAttribute && el.getAttribute("data-op")) || "") + " " +
+               txt(el)).toLowerCase();
+    return /\baux\b|clearaux|pickaux/.test(sig);
+  }
+  function clickSafe(list) {
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (!visible(el) || inExtHud(el) || isAuxControl(el)) continue;
+      try { el.click(); return { ok: true }; } catch (e) {}
     }
-    return { ok: false, reason: "clear control not found" };
+    return null;
+  }
+  function resetSlip() {
+    // Only target the sportsbook's own betslip controls; never click inside
+    // extension HUDs or any Aux control (e.g. Clear Aux).
+    var direct = document.querySelectorAll(
+      "[data-op='betslip-clear-all'], [data-op*='betslip-clear'], " +
+      "[data-op*='betslip'] [data-op*='remove'], [data-op*='betslip'] [data-op*='delete'], " +
+      "[class*='betslip'] [class*='clear'], .m-betslip [class*='remove'], .m-betslip [class*='delete']"
+    );
+    var hit = clickSafe(direct);
+    if (hit) return hit;
+    var nodes = document.querySelectorAll("button,[role=button],a,input[type=button],input[type=submit],[data-op]");
+    var re = /\bclear\s*(all|slip|betslip)\b|\bremove\s*all\b/i;
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!visible(el) || inExtHud(el) || isAuxControl(el)) continue;
+      var t = (txt(el) || el.value || "").toLowerCase();
+      if (re.test(t)) {
+        try { el.click(); return { ok: true, text: t.slice(0, 60) }; } catch (e) {}
+      }
+    }
+    return { ok: false, reason: "betslip clear control not found" };
   }
 
   var rules = {};
   var pendingCreds = null;
   var resetTimer = null;
+
+  function extractFixture() {
+    var names = [];
+    var els = document.querySelectorAll('[class*="team-name"], [data-op*="team-name"]');
+    for (var i = 0; i < els.length; i++) {
+      if (!visible(els[i])) continue;
+      var t = txt(els[i]).replace(/\s+\d{1,2}$/, "").trim();
+      if (t) names.push(t);
+    }
+    if (names.length >= 2 && names[0] !== names[1]) {
+      return { home: names[0], away: names[1], match: names[0] + " vs " + names[1], url: location.href, title: document.title || "" };
+    }
+    var heading = document.querySelector('h1, [class*="match-title"], [class*="event-title"]');
+    var rawTitle = (heading ? txt(heading) : (document.title || ""))
+      .replace(/\s*[-|]\s*(?:SportyBet|football\.com).*$/i, "").trim();
+    var m = rawTitle.match(/^(.+?)\s+(?:vs?\.?|\u2013|\u2014)\s+(.+)$/i);
+    if (m) {
+      return { home: m[1].trim(), away: m[2].trim(), match: m[1].trim() + " vs " + m[2].trim(), url: location.href, title: document.title || "" };
+    }
+    return { home: "", away: "", match: "", url: location.href, title: document.title || "" };
+  }
 
   function status() {
     return {
@@ -322,6 +381,15 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
     for (var i = 0; i < HUD_IDS.length; i++) {
       var el = document.getElementById(HUD_IDS[i]);
       if (!el) continue;
+      var isMainHud = HUD_IDS[i] === "sbfb-hud" || HUD_IDS[i] === "fpc-hud";
+      if (isMainHud && !hudExpandedMode) {
+        el.style.zoom = v;
+        applyHudDockInline(el, k);
+        continue;
+      }
+      if (isMainHud && hudExpandedMode && el.dataset && el.dataset.featherDocked) {
+        clearHudDockInline(el);
+      }
       var reserveH = el.classList && el.classList.contains("dragged") ? 20 : 110;
       var wantMaxH = v ? "calc((100vh - " + reserveH + "px) / " + k + ")" : "";
       var wantMaxW = v ? "calc((100vw - 28px) / " + k + ")" : "";
@@ -340,6 +408,77 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
     applyHudZoom();
   }
 
+  // ---- Grid bottom-dock mode for extension HUDs ---------------------------
+  // Apply inline !important styles directly on #sbfb-hud / #fpc-hud so neither
+  // site CSP nor extension stylesheet rules can break docking. In grid mode
+  // each HUD hugs the bottom edge full-width (zoom-compensated) and collapses
+  // once to a slim bar that expands cleanly upward when clicked. Expanding the
+  // panel from the sidebar clears these overrides for the full settings HUD.
+  var hudExpandedMode = false;
+  function setImp(el, prop, val) {
+    if (el && el.style) el.style.setProperty(prop, val, "important");
+  }
+  function clearImp(el, props) {
+    if (!el || !el.style) return;
+    for (var i = 0; i < props.length; i++) el.style.removeProperty(props[i]);
+  }
+  function applyHudDockInline(el, k) {
+    var prefix = el.id === "fpc-hud" ? "fpc" : "sbfb";
+    var edge = Math.max(1, Math.round((4 / k) * 100) / 100) + "px";
+    var rad = Math.max(4, Math.round((10 / k) * 100) / 100) + "px";
+    el.classList.remove("dragged");
+    setImp(el, "position", "fixed");
+    setImp(el, "left", edge);
+    setImp(el, "right", edge);
+    setImp(el, "bottom", edge);
+    setImp(el, "top", "auto");
+    setImp(el, "width", "auto");
+    setImp(el, "min-width", "0");
+    setImp(el, "max-width", "calc((100vw - 8px) / " + k + ")");
+    setImp(el, "height", "auto");
+    setImp(el, "min-height", "0");
+    setImp(el, "max-height", "calc((100vh - 16px) / " + k + ")");
+    setImp(el, "border-radius", rad);
+    setImp(el, "box-shadow", "0 4px 18px rgba(0,0,0,.6)");
+    var dragEl = document.getElementById(prefix + "-drag");
+    if (dragEl) {
+      setImp(dragEl, "cursor", "default");
+      setImp(dragEl, "min-height", Math.max(16, Math.round((30 / k) * 100) / 100) + "px");
+      setImp(dragEl, "padding", Math.max(2, Math.round((4 / k) * 100) / 100) + "px " +
+                                Math.max(4, Math.round((8 / k) * 100) / 100) + "px");
+    }
+    var bodyEl = document.getElementById(prefix + "-body");
+    if (bodyEl) {
+      setImp(bodyEl, "max-height", "calc(45vh / " + k + ")");
+    }
+    if (el.dataset && el.dataset.featherDocked !== "1") {
+      el.dataset.featherDocked = "1";
+      var minBtn = document.getElementById(prefix + "-min");
+      if (minBtn && !el.classList.contains("collapsed")) {
+        try { minBtn.click(); } catch (e) {}
+      }
+    }
+  }
+  function clearHudDockInline(el) {
+    var prefix = el.id === "fpc-hud" ? "fpc" : "sbfb";
+    if (el.dataset) delete el.dataset.featherDocked;
+    clearImp(el, ["position", "left", "right", "bottom", "top", "width", "min-width",
+                  "max-width", "height", "min-height", "max-height", "border-radius", "box-shadow"]);
+    var dragEl = document.getElementById(prefix + "-drag");
+    if (dragEl) clearImp(dragEl, ["cursor", "min-height", "padding"]);
+    var bodyEl = document.getElementById(prefix + "-body");
+    if (bodyEl) clearImp(bodyEl, ["max-height"]);
+  }
+  function setPanelMode(expanded) {
+    hudExpandedMode = !!expanded;
+    if (document.documentElement) {
+      document.documentElement.classList.toggle("feather-grid-dock", !hudExpandedMode);
+    }
+    applyHudZoom();
+  }
+  setPanelMode(false);
+)JS";
+constexpr wchar_t kSportlyBridgePart4[] = LR"JS(
   function handle(msg) {
     if (!msg || !msg.cmd) return;
     var reply = function (extra) {
@@ -398,13 +537,13 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
         setPageZoom(msg.zoom);
         reply({ ok: true });
         break;
+      case "set_panel_mode":
+        setPanelMode(msg.expanded === true);
+        reply({ ok: true });
+        break;
       case "set_rules":
         rules = msg.rules || {};
         if (resetTimer) { clearInterval(resetTimer); resetTimer = null; }
-        if (rules.autoReset && Number(rules.resetIntervalMs) >= 40) {
-          resetTimer = setInterval(function () { resetSlip(); },
-            Math.max(40, Number(rules.resetIntervalMs) || 400));
-        }
         applyToolbarCfg(rules);
         reply({ ok: true });
         break;
@@ -420,6 +559,9 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
           }}));
         } catch (e) {}
         reply({ ok: true });
+        break;
+      case "get_fixture":
+        reply({ ok: true, fixture: extractFixture() });
         break;
       case "get_status":
         reply({ ok: true, status: status() });
@@ -441,7 +583,8 @@ constexpr wchar_t kSportlyBridgePart3[] = LR"JS(
 
 inline const wchar_t* GetSportlyBridgeScript() {
     static const std::wstring s =
-        std::wstring(kSportlyBridgePart1) + std::wstring(kSportlyBridgePart2) + std::wstring(kSportlyBridgePart3);
+        std::wstring(kSportlyBridgePart1) + std::wstring(kSportlyBridgePart2) +
+        std::wstring(kSportlyBridgePart3) + std::wstring(kSportlyBridgePart4);
     return s.c_str();
 }
 

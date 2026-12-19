@@ -21,7 +21,7 @@ const S = {};
 const content = fs.readFileSync(path.join(root, 'sportybet-fast-bet', 'content.js'),'utf8');
 const start = content.indexOf('  // ---------- bet365 & Betano goal bridges');
 const end = content.indexOf('  // ---------- boot',start);
-Object.assign(sporty.ctx,{onSporty:true,S,localTeamNames:()=>['PAOK','Partizan'],teamEq:(a,b)=>a===b,log:()=>{},onGoalAlert:()=>goals++,onOddsLockAlert:()=>locks++,handleSyncConfig:()=>{},handleSyncTelemetry:()=>{},handleFollowerSyncAction:()=>{}});
+Object.assign(sporty.ctx,{onSporty:true,S,localTeamNames:()=>['PAOK','Partizan'],teamEq:(a,b)=>a===b,log:()=>{},onGoalAlert:()=>goals++,onOddsLockAlert:()=>locks++,handleSyncConfig:()=>{},handleAuxSync:()=>{},handleSyncTelemetry:()=>{},handleFollowerSyncAction:()=>{}});
 vm.runInNewContext(content.slice(start,end),sporty.ctx);
 betano.window.SportlyNativeRelay.sendMessage(packet);
 assert.equal(S.sourceClock.timer,'18:52');

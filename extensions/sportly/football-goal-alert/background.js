@@ -411,6 +411,64 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true, relayed: true });
     return true;
   }
+  if (msg.type === "OPEN_BETANO_MATCH") {
+    const tokens = fixtureNameTokens(msg);
+    const home = String(msg.home || tokens[0] || "").trim().slice(0, 120);
+    const away = String(msg.away || tokens[1] || "").trim().slice(0, 120);
+    const match = String(msg.match || (home && away ? `${home} vs ${away}` : "")).trim().slice(0, 240);
+    if (!home || !away) {
+      sendResponse({ ok: false, error: "missing_fixture" });
+      return true;
+    }
+    const resolveOrigin = (raw) => {
+      try {
+        const u = new URL(String(raw || "https://www.betano.ng/"));
+        const host = u.hostname.toLowerCase();
+        const ok = BETANO_MATCHES.some((pat) => {
+          const d = pat.replace(/^https:\/\/(\*\.)?/, "").replace(/\/\*$/, "").toLowerCase();
+          return host === d || host.endsWith("." + d);
+        });
+        return ok ? `https://${host}` : "https://www.betano.ng";
+      } catch (_) {
+        return "https://www.betano.ng";
+      }
+    };
+    const payload = { home, away, match, ts: Date.now() };
+    chrome.storage.local.get({ sportlyBetanoBaseUrl: "https://www.betano.ng/" }, (res) => {
+      const origin = resolveOrigin(res && res.sportlyBetanoBaseUrl);
+      const url = `${origin}/live/#sportly_find=${encodeURIComponent(JSON.stringify(payload))}`;
+      try {
+        chrome.tabs.create({ url, active: true }, (tab) => {
+          if (chrome.runtime.lastError || !tab || tab.id == null) {
+            sendResponse({ ok: false, error: "tab_create_failed" });
+            return;
+          }
+          try { chrome.tabs.update(tab.id, { autoDiscardable: false }); } catch (_) {}
+          try { chrome.storage.local.set({ [`sportlyPendingBetanoFind_${tab.id}`]: payload }); } catch (_) {}
+          sendResponse({ ok: true, tabId: tab.id, url });
+        });
+      } catch (_) {
+        sendResponse({ ok: false, error: "tab_create_failed" });
+      }
+    });
+    return true;
+  }
+  if (msg.type === "GET_PENDING_BETANO_FIND") {
+    const tabId = sender && sender.tab && sender.tab.id;
+    if (tabId == null) {
+      sendResponse({ ok: false, payload: null });
+      return true;
+    }
+    const key = `sportlyPendingBetanoFind_${tabId}`;
+    chrome.storage.local.get({ [key]: null }, (res) => {
+      const payload = res && res[key] ? res[key] : null;
+      if (msg.clear && payload) {
+        try { chrome.storage.local.remove(key); } catch (_) {}
+      }
+      sendResponse({ ok: true, payload });
+    });
+    return true;
+  }
   if (msg.type === "FORCE_CLEAR_CACHE" || msg.type === "CLEAR_SITE_CACHE") {
     clearSiteCache(() => {
       sendResponse({ ok: true, cleared: true });

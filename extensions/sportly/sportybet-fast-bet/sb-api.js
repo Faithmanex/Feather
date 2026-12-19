@@ -413,12 +413,16 @@
     if (S.auxReady) return Promise.resolve(S.auxPick || null);
     return new Promise((resolve, reject) => {
       try {
-        chrome.storage.local.get({ sbfbAuxPick: null }, r => {
+        chrome.storage.local.get({ sbfbAuxPick: null, sbfbAuxUpdatedAt: 0 }, r => {
           if (chrome.runtime && chrome.runtime.lastError) {
             reject(new Error("Aux setting unavailable: " + chrome.runtime.lastError.message));
             return;
           }
-          S.auxPick = r && r.sbfbAuxPick || null;
+          const storedTs = Number(r && r.sbfbAuxUpdatedAt) || 0;
+          if (!S._auxSyncedFromRelay || storedTs > (S._auxUpdatedAt || 0)) {
+            S.auxPick = r && r.sbfbAuxPick || null;
+            S._auxUpdatedAt = storedTs;
+          }
           S.auxReady = true;
           resolve(S.auxPick);
         });
@@ -621,7 +625,8 @@
         const mainPick = Array.isArray(pick) ? pick[0] : pick;
         const odds = Array.isArray(pick) ? pick.reduce((n, p) => n * Number(p.odds), 1) : parseFloat(pick.odds);
         const stakeOdds = odds;
-        let stake = rebet ? SB.rebetStake(stakeOdds, S.balanceKnown ? S.balance : 0) : calcStake(stakeOdds);
+        if (!S.balanceKnown && typeof SB.readDomBalance === "function") SB.readDomBalance();
+        let stake = rebet ? SB.rebetStake(stakeOdds, S.balanceKnown ? S.balance : Infinity) : calcStake(stakeOdds);
         if (Array.isArray(pick)) {
           stake = Math.min(stake || 0, Math.floor(S.cfg.targetProfit / (odds - 1)));
           if (stake < (S.cfg.minStake > 0 ? S.cfg.minStake : 1)) stake = 0;
@@ -717,8 +722,13 @@
     try {
       while (S.rebetCount < max && S.cfg.rebetEnabled && S.cfg.apiDirect) {
         if (pageEventId() !== eventId) { log("rebet: match changed — stopped"); break; }
-        if (!S.balanceKnown || !(S.balance > (S.cfg.floorBalance || 0))) {
-          log("rebet: balance unavailable or below floor — stopped"); break;
+        if (!S.balanceKnown && typeof SB.readDomBalance === "function") SB.readDomBalance();
+        const floor = Number(S.cfg.floorBalance) || 0;
+        if (floor > 0 && !S.balanceKnown) {
+          log("rebet: balance unreadable for floor check — stopped"); break;
+        }
+        if (S.balanceKnown && !(S.balance > floor)) {
+          log("rebet: balance below floor — stopped"); break;
         }
         // apiOrder awaits the order response before this loop can proceed.
         const ok = await SB.apiOrder(team, { rebet: true });

@@ -76,8 +76,10 @@
   // ---------- State ----------
   SB.S = {
     cfg: { ...SB.DEFAULTS },
-    auxPick: null,        // one saved outcome from a different event; stored separately across tabs
+    auxPick: null,        // one saved outcome from a different event; synced across all SportyBet panels/tabs
     auxReady: false,
+    _auxUpdatedAt: 0,
+    _auxSyncedFromRelay: false,
     bound: null,
     team: null,
     stage: "idle",

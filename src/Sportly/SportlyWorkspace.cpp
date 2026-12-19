@@ -11,6 +11,7 @@
 #include <wtsapi32.h>
 #include <shlobj.h>
 #include <sstream>
+#include <tuple>
 #include <fstream>
 #include <iomanip>
 #include <algorithm>
@@ -192,6 +193,95 @@ bool IsBetanoHost(const std::wstring& host) {
     return false;
 }
 
+std::string PercentEncodeUtf8(const std::string& input) {
+    static const char* kHex = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(input.size() * 2);
+    for (unsigned char c : input) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[(c >> 4) & 0xF]);
+            out.push_back(kHex[c & 0xF]);
+        }
+    }
+    return out;
+}
+
+std::wstring TrimFixtureField(const std::wstring& s) {
+    std::wstring out = s;
+    while (!out.empty() && iswspace(out.back())) out.pop_back();
+    while (!out.empty() && iswspace(out.front())) out.erase(out.begin());
+    if (out.size() > 120) out.resize(120);
+    return out;
+}
+
+bool IsBetanoLiveEventUrl(const std::wstring& url) {
+    // Matches /live/<slug>/<5+ digits> or /live/<5+ digits>
+    size_t pos = url.find(L"/live/");
+    if (pos == std::wstring::npos) return false;
+    size_t i = pos + 6;
+    while (i < url.size() && url[i] != L'?' && url[i] != L'#') {
+        size_t segStart = i;
+        while (i < url.size() && url[i] != L'/' && url[i] != L'?' && url[i] != L'#') ++i;
+        size_t segLen = i - segStart;
+        if (segLen >= 5) {
+            bool allDigits = true;
+            for (size_t k = segStart; k < i; ++k) {
+                if (url[k] < L'0' || url[k] > L'9') { allDigits = false; break; }
+            }
+            if (allDigits) return true;
+        }
+        if (i < url.size() && url[i] == L'/') ++i;
+    }
+    return false;
+}
+
+std::wstring BuildBetanoLiveUrl(const std::wstring& baseUrl,
+                                const std::wstring& home,
+                                const std::wstring& away,
+                                const std::wstring& match) {
+    std::wstring origin = L"https://www.betano.ng";
+    std::wstring norm = NormalizeUrl(baseUrl);
+    if (norm.rfind(L"https://", 0) == 0) {
+        size_t end = norm.find_first_of(L"/:?#", 8);
+        std::wstring host = norm.substr(8, end == std::wstring::npos ? end : end - 8);
+        if (IsBetanoHost(host)) {
+            origin = L"https://" + host;
+        }
+    }
+    std::ostringstream payload;
+    payload << "{\"home\":\"" << JsonEscape(home)
+            << "\",\"away\":\"" << JsonEscape(away)
+            << "\",\"match\":\"" << JsonEscape(match)
+            << "\",\"ts\":" << static_cast<unsigned long long>(GetTickCount64()) << "}";
+    return origin + L"/live/#sportly_find=" + Utf8ToWide(PercentEncodeUtf8(payload.str()));
+}
+
+void SplitFixtureText(const std::wstring& raw, std::wstring& homeOut, std::wstring& awayOut, std::wstring& matchOut) {
+    std::wstring text = TrimFixtureField(raw);
+    if (text.empty()) return;
+    static const wchar_t* kSeps[] = { L" vs. ", L" vs ", L" v. ", L" v ", L" \u2013 ", L" \u2014 " };
+    std::wstring lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](wchar_t ch) {
+        return static_cast<wchar_t>(std::towlower(static_cast<wint_t>(ch)));
+    });
+    for (const wchar_t* sep : kSeps) {
+        size_t pos = lower.find(sep);
+        if (pos != std::wstring::npos && pos > 0) {
+            homeOut = TrimFixtureField(text.substr(0, pos));
+            awayOut = TrimFixtureField(text.substr(pos + std::wcslen(sep)));
+            if (!homeOut.empty() && !awayOut.empty()) {
+                matchOut = homeOut + L" vs " + awayOut;
+                return;
+            }
+        }
+    }
+    if (matchOut.empty()) matchOut = text;
+}
+
 double FiniteOrZero(double v) {
     return std::isfinite(v) ? v : 0.0;
 }
@@ -362,8 +452,28 @@ bool SportlyWorkspace::Create() {
     m_settings.profitCap = num("profit_cap", 7000.0);
     m_settings.rebetEnabled = flag("rebet", false);
     m_settings.resetIntervalMs = static_cast<int>(num("reset_ms", 400.0));
-    m_sideWidth = static_cast<int>(num("side_width", static_cast<double>(kSidebarWidth)));
+    m_settings.autoZoomOnExpand = flag("auto_zoom_expand", true);
+    m_settings.gridCols = std::clamp(static_cast<int>(num("grid_cols", 0.0)), 0, 4);
+    m_settings.defaultZoom = std::clamp(num("default_zoom", 1.0), 0.25, 3.0);
+    m_sideCollapsed = flag("side_collapsed", false);
+    m_sideWidth = std::clamp(static_cast<int>(num("side_width", static_cast<double>(kSidebarWidth))), 220, 720);
     m_settings.autoRebet = flag("auto_reset", false);
+    if (m_store) {
+        auto loadAux = [this](const char* key, const char* tsKey, std::string& payloadOut, double& tsOut) {
+            std::string saved = m_store->GetConfig(key, "");
+            if (saved.empty() || saved.size() > 65536) return;
+            payloadOut = std::move(saved);
+            std::string tsStr = m_store->GetConfig(tsKey, "");
+            if (!tsStr.empty()) {
+                try {
+                    const double v = std::stod(tsStr);
+                    if (std::isfinite(v) && v >= 0.0) tsOut = v;
+                } catch (...) {}
+            }
+        };
+        loadAux("sportly_aux_sportybet", "sportly_aux_sportybet_ts", m_sportyAuxPayload, m_sportyAuxUpdatedAt);
+        loadAux("sportly_aux_football", "sportly_aux_football_ts", m_footballAuxPayload, m_footballAuxUpdatedAt);
+    }
 
     if (m_store) {
         // The bundled SQLite is built with SQLITE_OMIT_AUTOINCREMENT. A table
@@ -483,6 +593,26 @@ LRESULT SportlyWorkspace::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) 
             FillRect(dc, &rc, brush);
             DeleteObject(brush);
             return 1;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(m_hwnd, &ps);
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            HBRUSH bg = CreateSolidBrush(RGB(10, 14, 19));
+            FillRect(dc, &rc, bg);
+            DeleteObject(bg);
+            if (!RectEmpty(m_focusBorderRect) && (m_panels.size() > 1 || m_expandedPanelId != 0)) {
+                const COLORREF borderColor = (m_expandedPanelId != 0) ? RGB(56, 189, 248) : RGB(16, 185, 129);
+                HBRUSH frame = CreateSolidBrush(borderColor);
+                FrameRect(dc, &m_focusBorderRect, frame);
+                RECT inner = m_focusBorderRect;
+                InflateRect(&inner, -1, -1);
+                if (!RectEmpty(inner)) FrameRect(dc, &inner, frame);
+                DeleteObject(frame);
+            }
+            EndPaint(m_hwnd, &ps);
+            return 0;
         }
         case WM_WTSSESSION_CHANGE:
             if (wParam == WTS_REMOTE_DISCONNECT || wParam == WTS_CONSOLE_DISCONNECT) {
@@ -660,6 +790,7 @@ void SportlyWorkspace::OnUiControllerReady(bool topBar, ICoreWebView2Controller*
 
     if (!webView) return;
     HookUiMessages(webView, topBar);
+    HookUiAccelerators(controller, true);
     // The deck is rendered from a string; resend state once the document is
     // ready so a view that finished loading after a panel change is not stale.
     auto alive = m_alive;
@@ -728,7 +859,7 @@ void SportlyWorkspace::Layout() {
     auto scaled = [s](int value) { return static_cast<int>(std::lround(value * s)); };
 
     int topH = std::min(scaled(kTopBarHeight), h);
-    int sideW = std::min(scaled(m_sideWidth), std::max(scaled(200), w / 3));
+    int sideW = m_sideCollapsed ? 0 : std::min(scaled(m_sideWidth), std::max(scaled(200), w / 3));
     {
         static int lastW = -1, lastH = -1;
         if (w != lastW || h != lastH) {
@@ -743,19 +874,59 @@ void SportlyWorkspace::Layout() {
         m_topController->put_IsVisible(TRUE);
     }
     if (m_sideController) {
-        RECT r{0, topH, sideW, h};
-        m_sideController->put_Bounds(r);
-        m_sideController->put_IsVisible(TRUE);
+        if (m_sideCollapsed || sideW <= 0) {
+            m_sideController->put_IsVisible(FALSE);
+        } else {
+            RECT r{0, topH, sideW, h};
+            m_sideController->put_Bounds(r);
+            m_sideController->put_IsVisible(TRUE);
+        }
     }
     RECT content{sideW, topH, w, h};
-    if (RectEmpty(content)) return;
+    m_focusBorderRect = RECT{};
+    if (RectEmpty(content)) {
+        InvalidateRect(m_hwnd, nullptr, TRUE);
+        return;
+    }
 
     size_t n = m_panels.size();
-    if (n == 0) return;
+    if (n == 0) {
+        m_expandedPanelId = 0;
+        InvalidateRect(m_hwnd, nullptr, TRUE);
+        return;
+    }
+
+    const int gap = scaled(kCellGap);
+    if (m_expandedPanelId != 0) {
+        SportlyPanel* expanded = FindPanel(m_expandedPanelId);
+        if (!expanded) {
+            m_expandedPanelId = 0;
+        } else {
+            for (auto& panel : m_panels) {
+                if (!panel || !panel->controller) continue;
+                if (panel.get() == expanded) {
+                    RECT cell{content.left + gap, content.top + gap, content.right - gap, content.bottom - gap};
+                    if (!RectEmpty(cell)) {
+                        panel->controller->put_Bounds(cell);
+                    }
+                    panel->controller->put_IsVisible(TRUE);
+                    panel->controller->NotifyParentWindowPositionChanged();
+                    m_focusBorderRect = content;
+                } else {
+                    panel->controller->put_IsVisible(FALSE);
+                }
+            }
+            InvalidateRect(m_hwnd, nullptr, TRUE);
+            return;
+        }
+    }
 
     int cols = 1;
     int rows = 1;
-    if (n == 1) { cols = 1; rows = 1; }
+    if (m_settings.gridCols > 0) {
+        cols = std::clamp(m_settings.gridCols, 1, static_cast<int>(n));
+        rows = static_cast<int>((n + cols - 1) / cols);
+    } else if (n == 1) { cols = 1; rows = 1; }
     else if (n == 2) { cols = 2; rows = 1; }
     else if (n == 3) { cols = 3; rows = 1; }
     else if (n == 4) { cols = 2; rows = 2; }
@@ -768,7 +939,7 @@ void SportlyWorkspace::Layout() {
 
     int contentW = content.right - content.left;
     int contentH = content.bottom - content.top;
-    int minCell = 260;
+    int minCell = scaled(220);
     if (contentW / cols < minCell) {
         cols = std::max(1, contentW / minCell);
         rows = static_cast<int>((n + cols - 1) / cols);
@@ -783,11 +954,16 @@ void SportlyWorkspace::Layout() {
         int x2 = (c == cols - 1) ? content.right : content.left + (c + 1) * contentW / cols;
         int y1 = content.top + r * contentH / rows;
         int y2 = (r == rows - 1) ? content.bottom : content.top + (r + 1) * contentH / rows;
-        RECT cell{x1, y1, x2, y2};
-        panel->controller->put_Bounds(cell);
+        RECT outer{x1, y1, x2, y2};
+        RECT cell{x1 + gap, y1 + gap, x2 - gap, y2 - gap};
+        if (!RectEmpty(cell)) panel->controller->put_Bounds(cell);
         panel->controller->put_IsVisible(TRUE);
         panel->controller->NotifyParentWindowPositionChanged();
+        if (panel->panelId == m_focusId) {
+            m_focusBorderRect = outer;
+        }
     }
+    InvalidateRect(m_hwnd, nullptr, TRUE);
 }
 
 void SportlyWorkspace::LoadAccounts() {
@@ -1038,10 +1214,10 @@ void SportlyWorkspace::OpenAccount(int64_t accountId) {
     CreatePanel(acct, AccountUrl(acct));
 }
 
-void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wstring& url, std::function<void(bool)> onDone) {
-    if (std::find(m_deletingAccounts.begin(), m_deletingAccounts.end(), account.id) != m_deletingAccounts.end()) return;
+void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wstring& url, double initialZoom, std::function<void(bool)> onDone, const PendingBetanoFind* betanoFind) {
+    if (account.id > 0 && std::find(m_deletingAccounts.begin(), m_deletingAccounts.end(), account.id) != m_deletingAccounts.end()) return;
     if (!m_envReady) {
-        m_pendingOpenAccounts.push_back(account.id);
+        if (account.id > 0) m_pendingOpenAccounts.push_back(account.id);
         EnsureEnvironment();
         if (onDone) onDone(false);
         return;
@@ -1058,15 +1234,22 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
         if (onDone) onDone(false);
         return;
     }
-    // SQLite may reuse a deleted row ID. Include login identity so a new
-    // account can never inherit that row's cookies or authenticated session.
-    uint64_t identity = 14695981039346656037ULL;
-    const std::string profileIdentity = WideToUtf8(account.site) + "\n" + WideToUtf8(account.phone);
-    for (unsigned char c : profileIdentity) {
-        identity ^= c;
-        identity *= 1099511628211ULL;
+    std::wstring profileName;
+    if (account.id > 0) {
+        // SQLite may reuse a deleted row ID. Include login identity so a new
+        // account can never inherit that row's cookies or authenticated session.
+        uint64_t identity = 14695981039346656037ULL;
+        const std::string profileIdentity = WideToUtf8(account.site) + "\n" + WideToUtf8(account.phone);
+        for (unsigned char c : profileIdentity) {
+            identity ^= c;
+            identity *= 1099511628211ULL;
+        }
+        profileName = L"acct_" + std::to_wstring(account.id) + L"_" + std::to_wstring(identity);
+    } else {
+        // Stable non-acct_ profile for auto-launched Betano helper panels so
+        // CleanupDeletedAccountProfiles() leaves it untouched.
+        profileName = (account.site == L"betano") ? L"betano_auto" : L"feather_adhoc";
     }
-    std::wstring profileName = L"acct_" + std::to_wstring(account.id) + L"_" + std::to_wstring(identity);
     options->put_ProfileName(profileName.c_str());
     options->put_IsInPrivateModeEnabled(FALSE);
 
@@ -1075,12 +1258,14 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
     const std::wstring targetUrl = url.empty() ? AccountUrl(account) : url;
     const std::wstring site = account.site;
     const std::wstring label = account.label;
+    PendingBetanoFind findCopy = betanoFind ? *betanoFind : PendingBetanoFind{};
 
+    const double startZoom = (initialZoom >= 0.25 && initialZoom <= 3.0) ? initialZoom : m_settings.defaultZoom;
     auto alive = m_alive;
     env10->CreateCoreWebView2ControllerWithOptions(
         m_hwnd, options.get(),
         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [this, alive, panelId, accountId, targetUrl, site, label, onDone](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+            [this, alive, panelId, accountId, targetUrl, site, label, startZoom, onDone, findCopy](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
                 if (!*alive) {
                     if (controller) controller->Close();
                     return S_OK;
@@ -1091,7 +1276,7 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
                     return result;
                 }
 
-                if (std::find(m_deletingAccounts.begin(), m_deletingAccounts.end(), accountId) != m_deletingAccounts.end()) {
+                if (accountId > 0 && std::find(m_deletingAccounts.begin(), m_deletingAccounts.end(), accountId) != m_deletingAccounts.end()) {
                     controller->Close(); if (onDone) onDone(false); return S_OK;
                 }
                 wil::com_ptr<ICoreWebView2> webView;
@@ -1115,16 +1300,22 @@ void SportlyWorkspace::CreatePanel(const SportlyAccount& account, const std::wst
                 panel->url = targetUrl;
                 panel->title = targetUrl;
                 panel->status = L"loading";
-                panel->manualLoginPending = m_pendingManualLoginAccounts.erase(accountId) > 0;
+                panel->manualLoginPending = (accountId > 0) && (m_pendingManualLoginAccounts.erase(accountId) > 0);
                 panel->controller = controller;
                 panel->webView = webView;
+                panel->zoomFactor = std::clamp(startZoom, 0.25, 3.0);
+                panel->pendingBetanoFind = findCopy;
                 panel->index = static_cast<int>(m_panels.size());
                 SportlyPanel* raw = panel.get();
                 m_panels.push_back(std::move(panel));
+                if (m_expandedPanelId != 0 && m_restoringPanels == 0) {
+                    RestoreGrid();
+                }
                 m_focusId = panelId;
                 SavePanelSession();
 
                 HookPanel(raw);
+                HookUiAccelerators(controller, false);
                 bool navigateAfterExtension = false;
                 if (m_settings.loadEngineExtension && site != L"adhoc") {
                     std::wstring root = ExtensionLoader::GetSportlyRoot();
@@ -1271,10 +1462,30 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
             }
         ).Get(), &panel->tokenTitleChanged);
 
+    panel->webView->add_HistoryChanged(
+        Callback<ICoreWebView2HistoryChangedEventHandler>(
+            [this, alive, panelId](ICoreWebView2* sender, IUnknown* /*args*/) -> HRESULT {
+                if (!*alive) return S_OK;
+                if (SportlyPanel* p = FindPanel(panelId)) {
+                    BOOL back = FALSE, fwd = FALSE;
+                    sender->get_CanGoBack(&back);
+                    sender->get_CanGoForward(&fwd);
+                    p->canGoBack = back != FALSE;
+                    p->canGoForward = fwd != FALSE;
+                    SendUiState();
+                }
+                return S_OK;
+            }
+        ).Get(), &panel->tokenHistoryChanged);
+
     if (panel->controller) {
-        double initialZoom = 1.0;
-        if (SUCCEEDED(panel->controller->get_ZoomFactor(&initialZoom)) && initialZoom > 0.0) {
-            panel->zoomFactor = initialZoom;
+        if (std::abs(panel->zoomFactor - 1.0) > 1e-6) {
+            panel->controller->put_ZoomFactor(panel->zoomFactor);
+        } else {
+            double initialZoom = 1.0;
+            if (SUCCEEDED(panel->controller->get_ZoomFactor(&initialZoom)) && initialZoom > 0.0) {
+                panel->zoomFactor = initialZoom;
+            }
         }
         panel->controller->add_ZoomFactorChanged(
             Callback<ICoreWebView2ZoomFactorChangedEventHandler>(
@@ -1313,12 +1524,15 @@ void SportlyWorkspace::HookPanel(SportlyPanel* panel) {
                 [this, alive, panelId](ICoreWebView2Controller* /*sender*/, IUnknown* /*args*/) -> HRESULT {
                     if (!*alive) return S_OK;
                     if (SportlyPanel* p = FindPanel(panelId)) {
-                        m_focusId = p->panelId;
+                        if (m_focusId != p->panelId) {
+                            m_focusId = p->panelId;
+                            Layout();
+                        }
                         SendUiState();
                     }
                     return S_OK;
                 }
-            ).Get(), nullptr);
+            ).Get(), &panel->tokenGotFocus);
     }
 }
 
@@ -1348,6 +1562,8 @@ void SportlyWorkspace::OnPanelNavigationCompleted(SportlyPanel* panel) {
     panel->ready = true;
     panel->status = L"online";
     ApplyRulesToPanel(panel);
+    PushPendingBetanoFind(panel);
+    PushPanelModeToPanel(panel);
 
     SportlyAccount acct;
     if ((panel->manualLoginPending || m_settings.autoLogin) &&
@@ -1401,9 +1617,74 @@ void SportlyWorkspace::ApplyRulesToPanel(SportlyPanel* panel) {
        << ",\"minStake\":" << FiniteOrZero(m_settings.minStake)
        << ",\"profitCap\":" << FiniteOrZero(m_settings.profitCap)
        << ",\"rebetEnabled\":" << (m_settings.rebetEnabled ? "true" : "false")
-       << ",\"autoReset\":" << (m_settings.autoRebet ? "true" : "false")
+       << ",\"autoReset\":false"
        << ",\"resetIntervalMs\":" << std::clamp(m_settings.resetIntervalMs, 40, 60000)
        << "}}";
+    SendToPanel(panel, ss.str());
+}
+
+void SportlyWorkspace::OpenBetanoForFixture(const std::wstring& rawHome,
+                                            const std::wstring& rawAway,
+                                            const std::wstring& rawMatch) {
+    std::wstring home = TrimFixtureField(rawHome);
+    std::wstring away = TrimFixtureField(rawAway);
+    std::wstring match = TrimFixtureField(rawMatch);
+    if ((home.empty() || away.empty()) && !match.empty()) {
+        SplitFixtureText(match, home, away, match);
+    }
+    if (match.empty() && !home.empty() && !away.empty()) {
+        match = home + L" vs " + away;
+    }
+    if (home.empty() || away.empty()) {
+        AddLog(L"Open a live match on SportyBet or Football.com first.");
+        SendToUi("{\"type\":\"toast\",\"tone\":\"warn\",\"message\":\"Open a live match page first to detect the teams.\"}");
+        return;
+    }
+
+    SportlyAccount targetAccount;
+    bool foundSaved = false;
+    for (const auto& acct : m_accounts) {
+        if (acct.enabled && acct.site == L"betano") {
+            targetAccount = acct;
+            foundSaved = true;
+            break;
+        }
+    }
+    if (!foundSaved) {
+        targetAccount.id = 0;
+        targetAccount.label = L"Betano";
+        targetAccount.site = L"betano";
+        targetAccount.startUrl = L"https://www.betano.ng/";
+        targetAccount.enabled = true;
+    }
+
+    const std::wstring baseUrl = AccountUrl(targetAccount);
+    const std::wstring liveUrl = BuildBetanoLiveUrl(baseUrl, home, away, match);
+    PendingBetanoFind pending;
+    pending.active = true;
+    pending.home = home;
+    pending.away = away;
+    pending.match = match;
+    pending.expiresAt = GetTickCount64() + 30000ULL;
+
+    AddLog(L"Opening Betano for: " + match);
+    SendToUi("{\"type\":\"toast\",\"message\":\"Opening Betano for " + JsonEscape(match) + "\"}");
+    CreatePanel(targetAccount, liveUrl, 0.0, nullptr, &pending);
+}
+
+void SportlyWorkspace::PushPendingBetanoFind(SportlyPanel* panel) {
+    if (!panel || !panel->pendingBetanoFind.active) return;
+    const ULONGLONG now = GetTickCount64();
+    if (now > panel->pendingBetanoFind.expiresAt || IsBetanoLiveEventUrl(panel->url)) {
+        panel->pendingBetanoFind.active = false;
+        return;
+    }
+    std::ostringstream ss;
+    ss << "{\"type\":\"find_betano_match\",\"payload\":{"
+       << "\"home\":\"" << JsonEscape(panel->pendingBetanoFind.home) << "\","
+       << "\"away\":\"" << JsonEscape(panel->pendingBetanoFind.away) << "\","
+       << "\"match\":\"" << JsonEscape(panel->pendingBetanoFind.match) << "\","
+       << "\"ts\":" << static_cast<unsigned long long>(now) << "}}";
     SendToPanel(panel, ss.str());
 }
 
@@ -1416,6 +1697,13 @@ void SportlyWorkspace::PushZoomToPanel(SportlyPanel* panel) {
     SendToPanel(panel, ss.str());
 }
 
+void SportlyWorkspace::PushPanelModeToPanel(SportlyPanel* panel) {
+    if (!panel) return;
+    const bool expanded = (m_expandedPanelId != 0 && panel->panelId == m_expandedPanelId);
+    SendToPanel(panel, std::string("{\"cmd\":\"set_panel_mode\",\"expanded\":") +
+                           (expanded ? "true" : "false") + "}");
+}
+
 void SportlyWorkspace::SavePanelSession() {
     if (!m_store || !m_sessionRestored || m_restoringPanels) return;
     std::ostringstream session;
@@ -1425,8 +1713,10 @@ void SportlyWorkspace::SavePanelSession() {
         if (!panel) continue;
         if (!first) session << ",";
         first = false;
+        const double persistZoom = panel->hasSavedGridZoom ? panel->savedGridZoom : panel->zoomFactor;
         session << "{\"id\":" << panel->accountId
-                << ",\"url\":\"" << JsonEscape(panel->url) << "\"}";
+                << ",\"url\":\"" << JsonEscape(panel->url)
+                << "\",\"zoom\":" << std::clamp(persistZoom, 0.25, 3.0) << "}";
     }
     session << "]";
     m_store->SetConfig("sportly_mv_open_panels", session.str());
@@ -1436,7 +1726,7 @@ void SportlyWorkspace::RestorePanelSession() {
     if (m_sessionRestored || !m_envReady) return;
     m_sessionRestored = true;
     if (!m_store) return;
-    std::vector<std::pair<SportlyAccount, std::wstring>> restore;
+    std::vector<std::tuple<SportlyAccount, std::wstring, double>> restore;
     try {
         simdjson::ondemand::parser parser;
         simdjson::padded_string saved(m_store->GetConfig("sportly_mv_open_panels", "[]"));
@@ -1455,13 +1745,16 @@ void SportlyWorkspace::RestorePanelSession() {
                 (url.starts_with("https://") || url.starts_with("http://"))) {
                 target = Utf8ToWide(std::string(url));
             }
-            restore.emplace_back(account, target);
+            double zoom = 0.0;
+            item["zoom"].get_double().get(zoom);
+            if (!std::isfinite(zoom) || zoom < 0.25 || zoom > 3.0) zoom = 0.0;
+            restore.emplace_back(account, target, zoom);
         }
     } catch (...) { return; }
     // Keep the complete snapshot until all asynchronous opens finish.
     m_restoringPanels = restore.size();
     for (const auto& entry : restore) {
-        CreatePanel(entry.first, entry.second, [this](bool) {
+        CreatePanel(std::get<0>(entry), std::get<1>(entry), std::get<2>(entry), [this](bool) {
             if (m_restoringPanels) --m_restoringPanels;
             SavePanelSession();
         });
@@ -1479,6 +1772,9 @@ void SportlyWorkspace::ClosePanel(int64_t panelId) {
             m_panels.erase(it);
             break;
         }
+    }
+    if (m_expandedPanelId == panelId) {
+        m_expandedPanelId = 0;
     }
     if (m_focusId == panelId) {
         m_focusId = m_panels.empty() ? 0 : m_panels.front()->panelId;
@@ -1511,6 +1807,162 @@ void SportlyWorkspace::ReorderPanel(int64_t panelId, int64_t beforePanelId) {
     if (sourceIndex < targetIndex) --targetIndex;
     m_panels.insert(m_panels.begin() + targetIndex, std::move(moving));
     Layout(); SavePanelSession(); SendUiState();
+}
+
+void SportlyWorkspace::SetPanelZoom(SportlyPanel* panel, double zoom) {
+    if (!panel || !panel->controller) return;
+    const double clamped = std::clamp(std::isfinite(zoom) ? zoom : 1.0, 0.25, 3.0);
+    // Update stored zoom before calling put_ZoomFactor so ZoomFactorChanged
+    // does not log a duplicate change or fight programmatic zoom transitions.
+    panel->zoomFactor = clamped;
+    panel->controller->put_ZoomFactor(clamped);
+    PushZoomToPanel(panel);
+}
+
+void SportlyWorkspace::ExpandPanel(int64_t panelId) {
+    SportlyPanel* target = FindPanel(panelId);
+    if (!target) return;
+    if (m_expandedPanelId != 0 && m_expandedPanelId != target->panelId) {
+        if (SportlyPanel* prev = FindPanel(m_expandedPanelId)) {
+            if (prev->hasSavedGridZoom) {
+                SetPanelZoom(prev, prev->savedGridZoom);
+                prev->hasSavedGridZoom = false;
+            }
+        }
+    }
+    m_focusId = target->panelId;
+    m_expandedPanelId = target->panelId;
+    if (m_settings.autoZoomOnExpand && !target->hasSavedGridZoom &&
+        std::abs(target->zoomFactor - 1.0) > 1e-4) {
+        target->savedGridZoom = target->zoomFactor;
+        target->hasSavedGridZoom = true;
+        SetPanelZoom(target, 1.0);
+    }
+    Layout();
+    for (auto& p : m_panels) PushPanelModeToPanel(p.get());
+    if (target->controller) target->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    SendUiState();
+}
+
+void SportlyWorkspace::RestoreGrid() {
+    if (m_expandedPanelId == 0) return;
+    if (SportlyPanel* prev = FindPanel(m_expandedPanelId)) {
+        if (prev->hasSavedGridZoom) {
+            SetPanelZoom(prev, prev->savedGridZoom);
+            prev->hasSavedGridZoom = false;
+        }
+    }
+    m_expandedPanelId = 0;
+    Layout();
+    for (auto& p : m_panels) PushPanelModeToPanel(p.get());
+    SendUiState();
+}
+
+void SportlyWorkspace::ToggleExpandPanel(int64_t panelId) {
+    int64_t id = panelId ? panelId : m_focusId;
+    if (!id && !m_panels.empty()) id = m_panels.front()->panelId;
+    if (!id) return;
+    if (m_expandedPanelId == id) RestoreGrid();
+    else ExpandPanel(id);
+}
+
+void SportlyWorkspace::ToggleSidebar() {
+    m_sideCollapsed = !m_sideCollapsed;
+    if (m_store) m_store->SetConfig("sportly_mv_side_collapsed", m_sideCollapsed ? "1" : "0");
+    Layout();
+    SendUiState();
+}
+
+void SportlyWorkspace::FocusPanelByIndex(size_t index) {
+    if (index >= m_panels.size() || !m_panels[index]) return;
+    const int64_t id = m_panels[index]->panelId;
+    if (m_expandedPanelId != 0 && m_expandedPanelId != id) {
+        ExpandPanel(id);
+        return;
+    }
+    m_focusId = id;
+    if (m_panels[index]->controller) {
+        m_panels[index]->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
+    Layout();
+    SendUiState();
+}
+
+void SportlyWorkspace::CyclePanel(int delta) {
+    if (m_panels.empty()) return;
+    size_t cur = 0;
+    for (size_t i = 0; i < m_panels.size(); ++i) {
+        if (m_panels[i] && m_panels[i]->panelId == m_focusId) { cur = i; break; }
+    }
+    const size_t n = m_panels.size();
+    const size_t next = (delta >= 0) ? ((cur + 1) % n) : ((cur + n - 1) % n);
+    FocusPanelByIndex(next);
+}
+
+void SportlyWorkspace::HookUiAccelerators(ICoreWebView2Controller* controller, bool isUiDeck) {
+    if (!controller) return;
+    auto alive = m_alive;
+    EventRegistrationToken token{};
+    controller->add_AcceleratorKeyPressed(
+        Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+            [this, alive, isUiDeck](ICoreWebView2Controller* /*sender*/, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                if (!*alive || !args) return S_OK;
+                COREWEBVIEW2_KEY_EVENT_KIND kind{};
+                if (FAILED(args->get_KeyEventKind(&kind))) return S_OK;
+                if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN &&
+                    kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) return S_OK;
+                UINT key = 0;
+                if (FAILED(args->get_VirtualKey(&key))) return S_OK;
+                if (HandleAccelerator(key, isUiDeck)) {
+                    args->put_Handled(TRUE);
+                }
+                return S_OK;
+            }
+        ).Get(), &token);
+}
+
+bool SportlyWorkspace::HandleAccelerator(UINT key, bool isUiDeck) {
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    if (key == VK_F11) {
+        ToggleExpandPanel(m_focusId);
+        return true;
+    }
+    if (ctrl && shift && (key == 'E' || key == 'e')) {
+        ToggleExpandPanel(m_focusId);
+        return true;
+    }
+    if (ctrl && !shift && (key == 'B' || key == 'b')) {
+        ToggleSidebar();
+        return true;
+    }
+    if (ctrl && !shift && (key == 'L' || key == 'l')) {
+        if (m_topWebView) {
+            m_topWebView->PostWebMessageAsJson(L"{\"type\":\"focus_url\"}");
+        }
+        return true;
+    }
+    if (ctrl && shift && (key == 'O' || key == 'o')) {
+        OpenAllAccounts();
+        return true;
+    }
+    if (ctrl && shift && (key == 'R' || key == 'r')) {
+        ReloadAll();
+        return true;
+    }
+    if (ctrl && key == VK_TAB) {
+        CyclePanel(shift ? -1 : 1);
+        return true;
+    }
+    if (ctrl && !shift && key >= '1' && key <= '9') {
+        FocusPanelByIndex(static_cast<size_t>(key - '1'));
+        return true;
+    }
+    if (isUiDeck && key == VK_ESCAPE && m_expandedPanelId != 0) {
+        RestoreGrid();
+        return true;
+    }
+    return false;
 }
 
 void SportlyWorkspace::NavigatePanel(SportlyPanel* panel, const std::wstring& url) {
@@ -1673,11 +2125,66 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         OpenAccount(getInt("accountId", 0));
     } else if (cmd == "focus_panel") {
         int64_t id = getInt("panelId", 0);
-        m_focusId = id;
-        if (SportlyPanel* p = FindPanel(id)) {
-            if (p->controller) p->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        if (m_expandedPanelId != 0 && m_expandedPanelId != id) {
+            ExpandPanel(id);
+        } else {
+            m_focusId = id;
+            if (SportlyPanel* p = FindPanel(id)) {
+                if (p->controller) p->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            Layout();
+            SendUiState();
         }
-        SendUiState();
+    } else if (cmd == "expand_panel") {
+        ExpandPanel(getInt("panelId", m_focusId));
+    } else if (cmd == "restore_grid") {
+        RestoreGrid();
+    } else if (cmd == "toggle_expand") {
+        ToggleExpandPanel(getInt("panelId", m_focusId));
+    } else if (cmd == "toggle_sidebar") {
+        ToggleSidebar();
+    } else if (cmd == "nav_back") {
+        int64_t id = getInt("panelId", m_focusId);
+        if (SportlyPanel* p = FindPanel(id)) {
+            if (p->webView) p->webView->GoBack();
+        }
+    } else if (cmd == "nav_forward") {
+        int64_t id = getInt("panelId", m_focusId);
+        if (SportlyPanel* p = FindPanel(id)) {
+            if (p->webView) p->webView->GoForward();
+        }
+    } else if (cmd == "set_zoom") {
+        const bool applyAll = getBool("applyAll", false);
+        const double absZoom = getNum("zoom", 0.0);
+        const double delta = getNum("delta", 0.0);
+        if (applyAll) {
+            SportlyPanel* ref = FindPanel(m_focusId);
+            if (!ref && !m_panels.empty()) ref = m_panels.front().get();
+            const double base = ref ? ref->zoomFactor : 1.0;
+            const double target = (absZoom > 0.0) ? absZoom : (base + delta);
+            const double clamped = std::clamp(std::round(target * 100.0) / 100.0, 0.25, 3.0);
+            for (auto& p : m_panels) {
+                if (!p) continue;
+                p->hasSavedGridZoom = false;
+                SetPanelZoom(p.get(), clamped);
+            }
+            SavePanelSession();
+            SendUiState();
+        } else {
+            int64_t id = getInt("panelId", m_focusId);
+            if (SportlyPanel* p = FindPanel(id)) {
+                const double target = (absZoom > 0.0) ? absZoom : (p->zoomFactor + delta);
+                const double clamped = std::clamp(std::round(target * 100.0) / 100.0, 0.25, 3.0);
+                SetPanelZoom(p, clamped);
+                SavePanelSession();
+                SendUiState();
+            }
+        }
+    } else if (cmd == "focus_cycle") {
+        CyclePanel(static_cast<int>(getInt("delta", 1)));
+    } else if (cmd == "focus_index") {
+        int64_t idx = getInt("index", -1);
+        if (idx >= 0) FocusPanelByIndex(static_cast<size_t>(idx));
     } else if (cmd == "close_panel") {
         ClosePanel(getInt("panelId", 0));
     } else if (cmd == "move_panel") {
@@ -1742,6 +2249,16 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
         }
     } else if (cmd == "reset_slip") {
         if (SportlyPanel* p = FindPanel(getInt("panelId", 0))) SendToPanel(p, "{\"cmd\":\"reset_slip\"}");
+    } else if (cmd == "reset_slip_all") {
+        BroadcastBet("reset_slip");
+        AddLog(L"Clear slip sent to all panels.");
+    } else if (cmd == "open_betano") {
+        int64_t id = getInt("panelId", m_focusId);
+        if (SportlyPanel* p = FindPanel(id)) {
+            SendToPanel(p, "{\"cmd\":\"get_fixture\"}");
+        } else {
+            SendToUi("{\"type\":\"toast\",\"tone\":\"warn\",\"message\":\"Select a SportyBet or Football.com panel first.\"}");
+        }
     } else if (cmd == "save_account") {
         SportlyAccount acct;
         acct.id = getInt("id", 0);
@@ -1792,6 +2309,34 @@ void SportlyWorkspace::HandleCommand(const std::string& cmd, const std::string& 
             m_settings.resetIntervalMs = std::clamp(static_cast<int>(std::isfinite(raw) ? raw : 400.0), 40, 60000);
             storeKey = "reset_ms";
             storeVal = std::to_string(m_settings.resetIntervalMs);
+        }
+        else if (k == "autoZoomOnExpand") {
+            m_settings.autoZoomOnExpand = getBool("value", true);
+            storeKey = "auto_zoom_expand";
+            storeVal = m_settings.autoZoomOnExpand ? "1" : "0";
+        }
+        else if (k == "gridCols") {
+            m_settings.gridCols = std::clamp(static_cast<int>(getNum("value", 0)), 0, 4);
+            storeKey = "grid_cols";
+            storeVal = std::to_string(m_settings.gridCols);
+            Layout();
+        }
+        else if (k == "defaultZoom") {
+            const double z = getNum("value", 1.0);
+            m_settings.defaultZoom = std::clamp(std::isfinite(z) ? z : 1.0, 0.25, 3.0);
+            storeKey = "default_zoom";
+            storeVal = std::to_string(m_settings.defaultZoom);
+        }
+        else if (k == "sideCollapsed") {
+            m_sideCollapsed = getBool("value", false);
+            storeKey = "side_collapsed";
+            storeVal = m_sideCollapsed ? "1" : "0";
+            Layout();
+        }
+        else if (k == "loadEngineExtension") {
+            m_settings.loadEngineExtension = getBool("value", true);
+            storeKey = "engine_ext";
+            storeVal = m_settings.loadEngineExtension ? "1" : "0";
         }
         else return;
 
@@ -1853,7 +2398,7 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
                 "API_ORDER", "STRIKE", "ATTACK", "DANGEROUS", "CONFIRM",
                 "RESET", "SELECT_OUTCOME", "DESELECT_OUTCOME", "STAKE",
                 "PLACE", "MIRROR_CONFIRM", "CONFIRM_CANCEL", "BIND_MARKET",
-                "CONFIG", "TELEMETRY"
+                "CONFIG", "TELEMETRY", "AUX_PICK", "AUX_SYNC_REQ"
             };
             bool allowed = false;
             for (const char* known : kSyncActions) {
@@ -1862,6 +2407,33 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
             if (!allowed) return;
             simdjson::ondemand::object order;
             if (payload["payload"].get_object().get(order) != simdjson::SUCCESS) return;
+            if (action == "AUX_SYNC_REQ") {
+                const std::string& cached = fromSporty ? m_sportyAuxPayload : m_footballAuxPayload;
+                if (!cached.empty()) {
+                    SendToPanel(panel, cached);
+                }
+                return;
+            }
+            if (action == "AUX_PICK") {
+                double updatedAt = 0.0;
+                double parsedTs = 0.0;
+                if (order["updatedAt"].get_double().get(parsedTs) == simdjson::SUCCESS &&
+                    std::isfinite(parsedTs) && parsedTs >= 0.0) {
+                    updatedAt = parsedTs;
+                }
+                std::string& cachedPayload = fromSporty ? m_sportyAuxPayload : m_footballAuxPayload;
+                double& cachedTs = fromSporty ? m_sportyAuxUpdatedAt : m_footballAuxUpdatedAt;
+                if (updatedAt > 0.0 && updatedAt < cachedTs) {
+                    return;
+                }
+                cachedPayload = json;
+                if (updatedAt > 0.0) cachedTs = updatedAt;
+                if (m_store) {
+                    m_store->SetConfig(fromSporty ? "sportly_aux_sportybet" : "sportly_aux_football", cachedPayload);
+                    m_store->SetConfig(fromSporty ? "sportly_aux_sportybet_ts" : "sportly_aux_football_ts",
+                                       std::to_string(cachedTs));
+                }
+            }
             int relayed = 0;
             for (auto& target : m_panels) {
                 if (target.get() != panel && siteHost(target.get(), domain)) {
@@ -1872,6 +2444,18 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
             AddLog(panel->label + L": " + Utf8ToWide(std::string(action)) +
                    L" signal relayed to " + std::to_wstring(relayed) +
                    L" " + domain + L" panel(s)");
+        } else if (type == "open_betano") {
+            const bool fromSporty = siteHost(panel, L"sportybet.com");
+            const bool fromFootball = !fromSporty && siteHost(panel, L"football.com");
+            if (!fromSporty && !fromFootball) return;
+            simdjson::ondemand::object payload;
+            if (doc["payload"].get_object().get(payload) != simdjson::SUCCESS) return;
+            std::string_view sv;
+            std::wstring home, away, match;
+            if (payload["home"].get_string().get(sv) == simdjson::SUCCESS) home = Utf8ToWide(std::string(sv));
+            if (payload["away"].get_string().get(sv) == simdjson::SUCCESS) away = Utf8ToWide(std::string(sv));
+            if (payload["match"].get_string().get(sv) == simdjson::SUCCESS) match = Utf8ToWide(std::string(sv));
+            OpenBetanoForFixture(home, away, match);
         } else if (type == "fixture_signal") {
             bool betanoPanel = false;
             if (panel->webView) {
@@ -1927,6 +2511,8 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
             panel->status = L"online";
             ApplyRulesToPanel(panel);
             PushZoomToPanel(panel);
+            PushPanelModeToPanel(panel);
+            PushPendingBetanoFind(panel);
             SendUiState();
         } else if (type == "event") {
             std::string_view ev;
@@ -1949,6 +2535,21 @@ void SportlyWorkspace::HandlePanelMessage(SportlyPanel* panel, const std::string
                                     (ok ? L" -> ok" : L" -> failed");
                 if (!reason.empty()) text += L" (" + Utf8ToWide(std::string(reason)) + L")";
 
+                if (cmd == "get_fixture") {
+                    std::wstring home, away, match;
+                    simdjson::ondemand::object fixObj;
+                    if (doc["fixture"].get_object().get(fixObj) == simdjson::SUCCESS) {
+                        std::string_view sv;
+                        if (fixObj["home"].get_string().get(sv) == simdjson::SUCCESS) home = Utf8ToWide(std::string(sv));
+                        if (fixObj["away"].get_string().get(sv) == simdjson::SUCCESS) away = Utf8ToWide(std::string(sv));
+                        if (fixObj["match"].get_string().get(sv) == simdjson::SUCCESS) match = Utf8ToWide(std::string(sv));
+                    }
+                    if ((home.empty() || away.empty()) && !panel->title.empty()) {
+                        SplitFixtureText(panel->title, home, away, match);
+                    }
+                    OpenBetanoForFixture(home, away, match);
+                    return;
+                }
                 if (cmd == "place_bet") {
                     int64_t elapsed = 0;
                     bool staged = false;
@@ -2087,6 +2688,8 @@ std::string SportlyWorkspace::BuildVpsJson() {
 std::string SportlyWorkspace::BuildStateJson() {
     std::ostringstream ss;
     ss << "{\"type\":\"state\",\"focusId\":" << m_focusId
+       << ",\"expandedPanelId\":" << m_expandedPanelId
+       << ",\"sideCollapsed\":" << (m_sideCollapsed ? "true" : "false")
        << ",\"accounts\":" << BuildAccountsJson()
        << ",\"panels\":" << BuildPanelsJson()
        << ",\"settings\":" << BuildSettingsJson()
@@ -2148,6 +2751,9 @@ std::string SportlyWorkspace::BuildPanelsJson() {
         ss << "],\"betMs\":" << p->lastBetMs
            << ",\"rttMs\":" << p->lastRoundTripMs
            << ",\"hasBetTiming\":" << (p->hasBetTiming ? "true" : "false")
+           << ",\"zoom\":" << std::clamp(p->zoomFactor, 0.25, 3.0)
+           << ",\"canGoBack\":" << (p->canGoBack ? "true" : "false")
+           << ",\"canGoForward\":" << (p->canGoForward ? "true" : "false")
            << ",\"ready\":" << (p->ready ? "true" : "false") << "}";
     }
     ss << "]";
@@ -2167,6 +2773,9 @@ std::string SportlyWorkspace::BuildSettingsJson() {
        << ",\"rebetEnabled\":" << (m_settings.rebetEnabled ? "true" : "false")
        << ",\"resetIntervalMs\":" << std::clamp(m_settings.resetIntervalMs, 40, 60000)
        << ",\"autoRebet\":" << (m_settings.autoRebet ? "true" : "false")
+       << ",\"autoZoomOnExpand\":" << (m_settings.autoZoomOnExpand ? "true" : "false")
+       << ",\"gridCols\":" << std::clamp(m_settings.gridCols, 0, 4)
+       << ",\"defaultZoom\":" << std::clamp(m_settings.defaultZoom, 0.25, 3.0)
        << "}";
     return ss.str();
 }

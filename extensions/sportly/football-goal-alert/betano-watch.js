@@ -411,33 +411,331 @@
 
   // Tab live audio heartbeat (keeps tab audio thread live so Chrome never sleeps it)
   let _kaCtx = null, _kaArmed = false;
+  function startInaudibleHeartbeat() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!_kaCtx) {
+        _kaCtx = new AC();
+        const osc = _kaCtx.createOscillator();
+        const g = _kaCtx.createGain();
+        g.gain.value = 0.00001; // inaudible
+        osc.connect(g);
+        g.connect(_kaCtx.destination);
+        osc.start();
+      }
+      if (_kaCtx.state === "suspended") _kaCtx.resume().catch(() => {});
+    } catch (_) {}
+  }
   function keepTabLive() {
     if (_kaArmed) return;
     _kaArmed = true;
+    // Try immediately for unattended Feather/VPS launches with autoplay enabled.
+    startInaudibleHeartbeat();
     const start = (e) => {
       if (e && e.isTrusted === false) return;
       const ua = navigator.userActivation;
       if (ua && !ua.hasBeenActive) return;
       window.removeEventListener("pointerdown", start, true);
       window.removeEventListener("keydown", start, true);
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
-        if (!_kaCtx) {
-          _kaCtx = new AC();
-          const osc = _kaCtx.createOscillator();
-          const g = _kaCtx.createGain();
-          g.gain.value = 0.00001; // inaudible
-          osc.connect(g);
-          g.connect(_kaCtx.destination);
-          osc.start();
-        }
-        if (_kaCtx.state === "suspended") _kaCtx.resume().catch(() => {});
-      } catch (_) {}
+      startInaudibleHeartbeat();
     };
     window.addEventListener("pointerdown", start, true);
     window.addEventListener("keydown", start, true);
   }
+
+  // ---------- Auto-Find & Open Matching Live Game on Betano ----------
+  const FIND_KEY = "sportly_betano_find";
+  const FIND_TTL_MS = 30000;
+  const FIND_STOP = new Set(["vs", "v", "fc", "cf", "afc", "sc", "ac", "club", "the", "and", "utd", "united", "city", "de", "do", "da", "of", "al"]);
+  let findTimer = null;
+  let findSearchTried = false;
+  let findStartedAt = 0;
+
+  function parseFixturePair(input) {
+    if (!input || typeof input !== "object") return null;
+    let home = String(input.home || "").trim();
+    let away = String(input.away || "").trim();
+    let match = String(input.match || "").trim();
+    if ((!home || !away) && match) {
+      const parts = match.split(/\s+(?:vs?\.?|[\u2013\u2014-])\s+/i);
+      if (parts.length >= 2) {
+        home = parts[0].trim();
+        away = parts.slice(1).join(" ").trim();
+      }
+    }
+    if (!home || !away) return null;
+    home = home.slice(0, 120);
+    away = away.slice(0, 120);
+    return { home, away, match: match || `${home} vs ${away}` };
+  }
+
+  function _findTokens(s) {
+    return normName(s).split(" ").filter((t) => t.length > 1 && !FIND_STOP.has(t));
+  }
+
+  function _findGrams(s) {
+    const x = " " + normName(s).replace(/ /g, "") + " ";
+    const g = new Set();
+    for (let i = 0; i + 3 <= x.length; i++) g.add(x.slice(i, i + 3));
+    return g;
+  }
+
+  function _findDice(a, b) {
+    const A = _findGrams(a), B = _findGrams(b);
+    if (!A.size || !B.size) return 0;
+    let hit = 0;
+    for (const g of A) if (B.has(g)) hit++;
+    return (2 * hit) / (A.size + B.size);
+  }
+
+  function teamSimilarity(a, b) {
+    const A = normName(a), B = normName(b);
+    if (!A || !B) return 0;
+    if (A === B) return 1;
+    const tA = _findTokens(a), tB = _findTokens(b);
+    const listA = tA.length ? tA : A.split(" ").filter(Boolean);
+    const listB = tB.length ? tB : B.split(" ").filter(Boolean);
+    if (!listA.length || !listB.length) return 0;
+    let total = 0;
+    for (const ta of listA) {
+      let best = 0;
+      for (const tb of listB) {
+        if (ta === tb) { best = 1; break; }
+        if (ta.length >= 4 && tb.length >= 4 && (ta.startsWith(tb) || tb.startsWith(ta))) {
+          best = Math.max(best, 0.9);
+          continue;
+        }
+        if (ta.length >= 4 && tb.length >= 4) {
+          const d = _findDice(ta, tb);
+          if (d >= 0.6) best = Math.max(best, d);
+        }
+      }
+      total += best;
+    }
+    return total / listA.length;
+  }
+
+  function scoreBetanoCandidate(target, candidate) {
+    if (!target || !candidate) return 0;
+    const tH = target.home, tA = target.away;
+    if (!tH || !tA) return 0;
+    let cH = candidate.home || "", cA = candidate.away || "";
+    if ((!cH || !cA) && candidate.text) {
+      const sH = teamSimilarity(tH, candidate.text);
+      const sA = teamSimilarity(tA, candidate.text);
+      if (sH < 0.5 || sA < 0.5) return 0;
+      const avg = (sH + sA) / 2;
+      return avg >= 0.65 ? avg : 0;
+    }
+    if (!cH || !cA) return 0;
+    const sameH = teamSimilarity(tH, cH), sameA = teamSimilarity(tA, cA);
+    const swapH = teamSimilarity(tH, cA), swapA = teamSimilarity(tA, cH);
+    const sameScore = (sameH >= 0.5 && sameA >= 0.5) ? (sameH + sameA) / 2 : 0;
+    const swapScore = (swapH >= 0.5 && swapA >= 0.5) ? (swapH + swapA) / 2 : 0;
+    const best = Math.max(sameScore, swapScore);
+    return best >= 0.65 ? best : 0;
+  }
+
+  function findBestFixtureMatch(target, candidates) {
+    let best = null;
+    let bestScore = 0;
+    for (const c of (candidates || [])) {
+      const s = scoreBetanoCandidate(target, c);
+      if (s > bestScore) {
+        bestScore = s;
+        best = c;
+      }
+    }
+    return best ? { candidate: best, score: bestScore } : null;
+  }
+
+  function extractFindTargetFromHash(hash) {
+    const h = String(hash || "");
+    const idx = h.indexOf("sportly_find=");
+    if (idx < 0) return null;
+    let raw = h.slice(idx + "sportly_find=".length);
+    const amp = raw.indexOf("&");
+    if (amp >= 0) raw = raw.slice(0, amp);
+    try {
+      const obj = JSON.parse(decodeURIComponent(raw));
+      if (!obj || typeof obj !== "object") return null;
+      if (obj.ts && typeof obj.ts === "number" && obj.ts > 1e12 && Date.now() - obj.ts > FIND_TTL_MS) return null;
+      const pair = parseFixturePair(obj);
+      return pair ? { ...pair, at: Date.now() } : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function savePendingFind(target) {
+    try {
+      if (target) sessionStorage.setItem(FIND_KEY, JSON.stringify(target));
+      else sessionStorage.removeItem(FIND_KEY);
+    } catch (_) {}
+  }
+
+  function loadPendingFind() {
+    try {
+      const raw = sessionStorage.getItem(FIND_KEY);
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      if (!obj || (obj.at && Date.now() - obj.at > FIND_TTL_MS)) {
+        sessionStorage.removeItem(FIND_KEY);
+        return null;
+      }
+      return parseFixturePair(obj) ? obj : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function clearPendingFind() {
+    savePendingFind(null);
+    if (findTimer) { clearInterval(findTimer); findTimer = null; }
+    findSearchTried = false;
+    try {
+      if (location.hash && location.hash.includes("sportly_find=")) {
+        history.replaceState(null, "", location.pathname + location.search);
+      }
+    } catch (_) {}
+  }
+
+  function tryFillBetanoSearch(query) {
+    if (!query || findSearchTried) return false;
+    try {
+      let input = document.querySelector('input[type="search"], input[placeholder*="Search" i], [data-qa*="search"] input');
+      if (!input) {
+        const trigger = document.querySelector('[data-qa*="search" i], button[aria-label*="Search" i], a[href*="/search" i]');
+        if (trigger) {
+          try { trigger.click(); } catch (_) {}
+          input = document.querySelector('input[type="search"], input[placeholder*="Search" i], [data-qa*="search"] input');
+        }
+      }
+      if (!input) return false;
+      findSearchTried = true;
+      input.focus();
+      const proto = Object.getPrototypeOf(input);
+      const desc = Object.getOwnPropertyDescriptor(proto, "value");
+      if (desc && desc.set) desc.set.call(input, query);
+      else input.value = query;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      pushLog(`Searching Betano for "${query}"...`);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function runFindTick() {
+    const target = loadPendingFind();
+    if (!target) { clearPendingFind(); return; }
+    if (Date.now() - (target.at || findStartedAt) > FIND_TTL_MS) {
+      pushLog(`Auto-open timed out for ${target.match}`);
+      clearPendingFind();
+      return;
+    }
+    const active = getActiveEventInfo();
+    if (active) {
+      const fx = fixtureFor(active.eventId);
+      const dom = typeof readExactBetanoScoreboard === "function" ? readExactBetanoScoreboard() : null;
+      const cur = dom && dom.home && dom.away ? dom : (fx && fx.home && fx.away ? fx : null);
+      if (cur && scoreBetanoCandidate(target, cur) > 0) {
+        pushLog(`Opened: ${target.match}`);
+        clearPendingFind();
+        return;
+      }
+    }
+
+    // 1) Scan live event links in DOM
+    const links = Array.from(document.querySelectorAll('a[href*="/live/"]'));
+    const domCandidates = [];
+    for (const el of links) {
+      const href = el.getAttribute("href") || "";
+      if (!/\/live\/(?:[^/]+\/)?\d{5,}/i.test(href)) continue;
+      let slugText = "";
+      try { slugText = decodeURIComponent(href).replace(/[-_/]+/g, " "); } catch (_) { slugText = href; }
+      const text = `${el.textContent || ""} ${slugText}`.replace(/\s+/g, " ").trim();
+      domCandidates.push({ el, href, text });
+    }
+    const domHit = findBestFixtureMatch(target, domCandidates);
+    if (domHit && domHit.candidate) {
+      const c = domHit.candidate;
+      pushLog(`Found match (${Math.round(domHit.score * 100)}%): ${target.match}`);
+      clearPendingFind();
+      try {
+        c.el.click();
+      } catch (_) {
+        try { location.href = new URL(c.href, location.origin).href; } catch (__) {}
+      }
+      return;
+    }
+
+    // 2) Scan network fixture snapshot
+    const netHit = findBestFixtureMatch(target, Array.from(netFixtures.values()));
+    if (netHit && netHit.candidate && netHit.candidate.id && /^\d{5,}$/.test(String(netHit.candidate.id))) {
+      const id = String(netHit.candidate.id);
+      const existingLink = document.querySelector(`a[href*="/${id}"]`);
+      pushLog(`Found live feed match (${id}): ${target.match}`);
+      clearPendingFind();
+      if (existingLink) {
+        try { existingLink.click(); return; } catch (_) {}
+      }
+      try { location.href = `${location.origin}/live/match/${id}/`; } catch (_) {}
+      return;
+    }
+
+    // 3) Fallback to in-site search box after brief initial load
+    if (!findSearchTried && Date.now() - (target.at || findStartedAt) > 2400) {
+      tryFillBetanoSearch(target.home);
+    }
+  }
+
+  function startPendingFind(input) {
+    const pair = parseFixturePair(input);
+    if (!pair) return;
+    const target = { ...pair, at: Date.now() };
+    findStartedAt = target.at;
+    findSearchTried = false;
+    savePendingFind(target);
+    pushLog(`Looking for: ${target.match}`);
+    if (findTimer) clearInterval(findTimer);
+    findTimer = setInterval(runFindTick, 800);
+    setTimeout(runFindTick, 150);
+  }
+
+  function initPendingFind() {
+    const fromHash = extractFindTargetFromHash(location.hash);
+    if (fromHash) {
+      startPendingFind(fromHash);
+      return;
+    }
+    const existing = loadPendingFind();
+    if (existing) {
+      findStartedAt = existing.at || Date.now();
+      if (findTimer) clearInterval(findTimer);
+      findTimer = setInterval(runFindTick, 800);
+      setTimeout(runFindTick, 250);
+      return;
+    }
+    // Chrome extension fallback when Betano strips URL hash on redirect.
+    try {
+      if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage &&
+          !(window.SportlyNativeRelay && window.SportlyNativeRelay.isNative && window.SportlyNativeRelay.isNative())) {
+        chrome.runtime.sendMessage({ type: "GET_PENDING_BETANO_FIND", clear: true }, (res) => {
+          void chrome.runtime.lastError;
+          if (res && res.payload) startPendingFind(res.payload);
+        });
+      }
+    } catch (_) {}
+  }
+
+  // Listen for Feather host forwarding find_betano_match -> isolated world.
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || !event.data || event.data.source !== "sportly-native-find-match") return;
+    if (event.data.payload) startPendingFind(event.data.payload);
+  });
 
   // ---------- Goal Sound (also driven by the network stream) ----------
   function ensureAudioUnlocked() {
@@ -1973,6 +2271,7 @@
   restart();
   hookHistory();
   keepTabLive();
+  initPendingFind();
   startDummySignalTimer();
   sendDummySignal();
 
@@ -2016,7 +2315,12 @@
       sendDummySignal,
       startDummySignalTimer,
       DUMMY_SIGNAL_INTERVAL_MS,
-      getLastDummySentAt: () => lastDummySentAt
+      getLastDummySentAt: () => lastDummySentAt,
+      parseFixturePair,
+      teamSimilarity,
+      scoreBetanoCandidate,
+      findBestFixtureMatch,
+      extractFindTargetFromHash
     };
   }
 })();

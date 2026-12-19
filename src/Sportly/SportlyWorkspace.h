@@ -30,6 +30,14 @@ struct SportlyAccount {
     bool enabled{true};
 };
 
+struct PendingBetanoFind {
+    bool active{false};
+    std::wstring home;
+    std::wstring away;
+    std::wstring match;
+    ULONGLONG expiresAt{0};
+};
+
 struct SportlyPanel {
     int64_t panelId{0};
     int64_t accountId{0};
@@ -48,12 +56,17 @@ struct SportlyPanel {
     bool retried{false};
     bool manualLoginPending{false};
     double zoomFactor{1.0};
+    double savedGridZoom{1.0};
+    bool hasSavedGridZoom{false};
+    bool canGoBack{false};
+    bool canGoForward{false};
     // WebView2 resets the document zoom to 1.0 on every navigation and reports
     // it through ZoomFactorChanged, which used to clobber the user's zoom
     // before NavigationCompleted could re-apply it. Track the navigation window
     // so that reset is recognised and ignored.
     bool zoomNavigating{false};
     ULONGLONG zoomNavAt{0};
+    PendingBetanoFind pendingBetanoFind;
     wil::com_ptr<ICoreWebView2Controller> controller;
     wil::com_ptr<ICoreWebView2> webView;
     EventRegistrationToken tokenMessage{};
@@ -62,6 +75,9 @@ struct SportlyPanel {
     EventRegistrationToken tokenSourceChanged{};
     EventRegistrationToken tokenTitleChanged{};
     EventRegistrationToken tokenZoomChanged{};
+    EventRegistrationToken tokenHistoryChanged{};
+    EventRegistrationToken tokenAccel{};
+    EventRegistrationToken tokenGotFocus{};
 };
 
 struct SportlySettings {
@@ -79,6 +95,9 @@ struct SportlySettings {
     bool rebetEnabled{false};
     int resetIntervalMs{400};
     bool autoRebet{false};
+    bool autoZoomOnExpand{true};
+    int gridCols{0};
+    double defaultZoom{1.0};
 };
 
 // Native, tab-free "Sportly Multiview" workspace.
@@ -133,10 +152,21 @@ private:
     std::vector<int64_t> m_deletingAccounts;
     bool FindAccount(int64_t id, SportlyAccount& out) const;
 
-    void CreatePanel(const SportlyAccount& account, const std::wstring& url, std::function<void(bool)> onDone = nullptr);
+    void CreatePanel(const SportlyAccount& account, const std::wstring& url, double initialZoom = 0.0, std::function<void(bool)> onDone = nullptr, const PendingBetanoFind* betanoFind = nullptr);
+    void OpenBetanoForFixture(const std::wstring& home, const std::wstring& away, const std::wstring& match);
+    void PushPendingBetanoFind(SportlyPanel* panel);
     void ClosePanel(int64_t panelId);
     void MovePanel(int64_t panelId, int direction);
     void ReorderPanel(int64_t panelId, int64_t beforePanelId);
+    void ExpandPanel(int64_t panelId);
+    void RestoreGrid();
+    void ToggleExpandPanel(int64_t panelId);
+    void ToggleSidebar();
+    void SetPanelZoom(SportlyPanel* panel, double zoom);
+    void FocusPanelByIndex(size_t index);
+    void CyclePanel(int delta);
+    void HookUiAccelerators(ICoreWebView2Controller* controller, bool isUiDeck);
+    bool HandleAccelerator(UINT key, bool isUiDeck);
     void DestroyPanelCallback(SportlyPanel* panel);
     SportlyPanel* FindPanel(int64_t panelId);
     const SportlyPanel* FindPanel(int64_t panelId) const;
@@ -160,6 +190,7 @@ private:
     // Tell the panel's page what WebView2 zoom it is being rendered at, so the
     // injected extension HUD can counter-scale and stay readable.
     void PushZoomToPanel(SportlyPanel* panel);
+    void PushPanelModeToPanel(SportlyPanel* panel);
     void SyncScroll(SportlyPanel* source, double y);
 
     std::string BuildStateJson();
@@ -191,11 +222,18 @@ private:
 
     std::vector<std::wstring> m_log;
     int64_t m_focusId{0};
+    int64_t m_expandedPanelId{0};
+    bool m_sideCollapsed{false};
+    RECT m_focusBorderRect{};
     int64_t m_nextPanelId{1};
     std::vector<int64_t> m_pendingLogin;
     std::vector<int64_t> m_pendingOpenAccounts;
     std::unordered_set<int64_t> m_pendingManualLoginAccounts;
     std::unordered_map<int64_t, ULONGLONG> m_betSentAt;
+    std::string m_sportyAuxPayload;
+    std::string m_footballAuxPayload;
+    double m_sportyAuxUpdatedAt{0.0};
+    double m_footballAuxUpdatedAt{0.0};
     bool m_visible{false};
     bool m_vpsRunning{false};
     bool m_vpsAuto{false};
@@ -218,8 +256,9 @@ private:
     static constexpr UINT_PTR kLoginTimer = 1;
     static constexpr UINT_PTR kVpsTimer = 4;
 
-    static constexpr int kTopBarHeight = 96;
-    static constexpr int kSidebarWidth = 344;
+    static constexpr int kTopBarHeight = 82;
+    static constexpr int kSidebarWidth = 296;
+    static constexpr int kCellGap = 2;
 };
 
 } // namespace Feather
